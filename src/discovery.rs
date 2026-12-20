@@ -79,9 +79,24 @@ pub async fn discover(
     target: SocketAddr,
     timeout: Duration,
 ) -> std::io::Result<Vec<HostAnnounce>> {
+    Ok(discover_with_addr(socket, target, timeout)
+        .await?
+        .into_iter()
+        .map(|(_, announce)| announce)
+        .collect())
+}
+
+/// Come [`discover`], ma conserva l'indirizzo sorgente di ogni annuncio.
+/// Serve per collegarsi all'IP reale dell'host in LAN: la risposta UDP arriva
+/// dallo stesso socket che fa da responder, quindi `from` è l'indirizzo utile.
+pub async fn discover_with_addr(
+    socket: UdpSocket,
+    target: SocketAddr,
+    timeout: Duration,
+) -> std::io::Result<Vec<(SocketAddr, HostAnnounce)>> {
     socket.send_to(MAGIC, target).await?;
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut out: Vec<HostAnnounce> = Vec::new();
+    let mut out: Vec<(SocketAddr, HostAnnounce)> = Vec::new();
     let mut buf = [0u8; MAX_DATAGRAM];
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -89,7 +104,7 @@ pub async fn discover(
             break;
         }
         match tokio::time::timeout(remaining, socket.recv_from(&mut buf)).await {
-            Ok(Ok((n, _from))) => {
+            Ok(Ok((n, from))) => {
                 // Solo JSON valido e campi conformi; il magic non viaggia nella risposta.
                 let Ok(announce) = serde_json::from_slice::<HostAnnounce>(&buf[..n]) else {
                     continue;
@@ -97,11 +112,10 @@ pub async fn discover(
                 if !announce.is_valid() {
                     continue;
                 }
-                if !out
-                    .iter()
-                    .any(|a: &HostAnnounce| a.fingerprint == announce.fingerprint)
-                {
-                    out.push(announce);
+                if !out.iter().any(|(_, a): &(SocketAddr, HostAnnounce)| {
+                    a.fingerprint == announce.fingerprint
+                }) {
+                    out.push((from, announce));
                 }
             }
             Ok(Err(e)) => return Err(e),
@@ -142,6 +156,27 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "HOST-A");
         assert!(found[0].pairing);
+    }
+
+    #[tokio::test]
+    async fn discover_with_addr_returns_sender_addr() {
+        let responder = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = responder.local_addr().unwrap();
+        let fixed = announce("HOST-A", &"d".repeat(64));
+        tokio::spawn(async move {
+            let _ = run_responder(responder, move || fixed.clone()).await;
+        });
+
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let found = discover_with_addr(socket, addr, Duration::from_millis(300))
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].0, addr,
+            "l'indirizzo sorgente dell'annuncio è quello del responder"
+        );
+        assert_eq!(found[0].1.name, "HOST-A");
     }
 
     #[tokio::test]
