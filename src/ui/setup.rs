@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use egui::{Align, RichText, Ui};
 
 use crate::backend::{HostCandidate, PAIRING_PORT, StatusSnapshot};
-use crate::config::SavedDevice;
+use crate::config::{Role, SavedDevice};
 use crate::ui::{
     Screen, SetupAction, SetupModel, format_countdown, is_valid_code, status_widget_color, theme,
 };
@@ -17,6 +17,7 @@ use crate::ui::{
 /// Mostra la schermata corrente e restituisce l'azione scelta (None = niente).
 pub fn show(ui: &mut Ui, screen: &mut Screen, model: &mut SetupModel) -> Option<SetupAction> {
     match screen {
+        Screen::Settings => settings(ui, model),
         Screen::RoleChoice => role_choice(ui),
         Screen::KeyboardChoice => keyboard_choice(ui, model),
         Screen::HostPairing => host_pairing(ui, model),
@@ -47,6 +48,143 @@ fn card(ui: &mut Ui, text: &str, sub: &str) -> bool {
         egui::Button::new(label).fill(theme::CARD),
     )
     .clicked()
+}
+
+/// Schermata Impostazioni: stato reale di questo PC e azioni principali.
+fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
+    title(ui, "Impostazioni");
+    let mut action = None;
+
+    match model.role {
+        Some(Role::Host) => {
+            ui.colored_label(
+                theme::TEXT,
+                RichText::new("Questo PC condivide la tastiera").strong(),
+            );
+            ui.add_space(6.0);
+            match &model.shared_keyboard {
+                Some(kb) => {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::TEXT, format!("Tastiera configurata: {}", kb.name));
+                    });
+                    let (colore, stato) = if model.host_keyboard_found {
+                        (theme::ACTIVE, "● rilevata")
+                    } else {
+                        (theme::DANGER, "○ non trovata (collega la tastiera)")
+                    };
+                    ui.colored_label(colore, stato);
+                }
+                None => muted(ui, "Nessuna tastiera configurata."),
+            }
+            ui.add_space(6.0);
+            if ui.button("Cambia tastiera").clicked() {
+                action = Some(SetupAction::OpenKeyboardChoice);
+            }
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.colored_label(
+                theme::TEXT,
+                RichText::new(format!(
+                    "Client connessi ({})",
+                    model.connected_clients.len()
+                ))
+                .strong(),
+            );
+            if model.connected_clients.is_empty() {
+                muted(ui, "Nessun client collegato.");
+            } else {
+                for name in &model.connected_clients {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::ACTIVE, "●");
+                        ui.colored_label(theme::TEXT, name.clone());
+                        if model.focus_client.as_deref() == Some(name.as_str()) {
+                            ui.colored_label(theme::REMOTE, "sta usando la tastiera");
+                        }
+                    });
+                }
+            }
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.colored_label(
+                theme::TEXT,
+                RichText::new(format!("PC accoppiati ({})", model.paired_clients.len())).strong(),
+            );
+            if model.paired_clients.is_empty() {
+                muted(ui, "Nessun PC accoppiato.");
+            }
+            for client in model.paired_clients.clone() {
+                let online = model.connected_clients.iter().any(|n| n == &client.name);
+                ui.horizontal(|ui| {
+                    if online {
+                        ui.colored_label(theme::ACTIVE, "● connesso");
+                    } else {
+                        ui.colored_label(theme::INACTIVE, "○ non connesso");
+                    }
+                    ui.colored_label(theme::TEXT, client.name.clone());
+                    if ui.button("Rimuovi").clicked() {
+                        action = Some(SetupAction::RemoveClient(client.fingerprint));
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            if ui.button("Accoppia nuovo PC").clicked() {
+                action = Some(SetupAction::OpenHostPairing);
+            }
+            ui.add_space(12.0);
+            if ui.button("Cambia ruolo").clicked() {
+                action = Some(SetupAction::ChangeRole);
+            }
+        }
+        Some(Role::Client) => {
+            ui.colored_label(
+                theme::TEXT,
+                RichText::new("Questo PC riceve la tastiera").strong(),
+            );
+            ui.add_space(6.0);
+            let host = model.host_name.clone().unwrap_or_else(|| "host".into());
+            ui.colored_label(theme::TEXT, format!("Host configurato: {host}"));
+            let (colore, stato) = if model.client_active {
+                (theme::ACTIVE, "● collegato — sta usando la tastiera")
+            } else if model.client_online {
+                (theme::ACTIVE, "● collegato")
+            } else {
+                (
+                    theme::INACTIVE,
+                    "○ non collegato (riconnessione automatica)",
+                )
+            };
+            ui.colored_label(colore, stato);
+            ui.add_space(8.0);
+            if ui.button("Riconfigura host").clicked() {
+                action = Some(SetupAction::OpenClientPair);
+            }
+            ui.add_space(12.0);
+            if ui.button("Cambia ruolo").clicked() {
+                action = Some(SetupAction::ChangeRole);
+            }
+        }
+        None => {
+            muted(ui, "Nessuna configurazione salvata.");
+            if ui.button("Configura").clicked() {
+                action = Some(SetupAction::ChangeRole);
+            }
+        }
+    }
+
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        if ui.button("Chiudi").clicked() {
+            action = Some(SetupAction::Quit);
+        }
+        if ui.button("Esci app").clicked() {
+            action = Some(SetupAction::QuitApp);
+        }
+    });
+    action
 }
 
 fn role_choice(ui: &mut Ui) -> Option<SetupAction> {

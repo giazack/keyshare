@@ -107,6 +107,11 @@ pub enum BackendEvent {
     PairedClients(Vec<PairedClient>),
     /// Host trovati dal discovery (per la scelta in UI), con l'IP sorgente.
     HostsFound(Vec<HostCandidate>),
+    /// Stato live dell'host per le impostazioni: client connessi e chi ha il focus.
+    HostClients {
+        connected: Vec<String>,
+        focus: Option<String>,
+    },
 }
 
 /// Host trovato via discovery: annuncio + indirizzo IP reale del responder.
@@ -340,6 +345,7 @@ async fn supervisor(
                             h.keyboard = find_keyboard(Some(&device));
                             stop_capture(h);
                             emit(BackendEvent::Status(host_status(h)));
+                            emit_host_clients(h, &emit);
                         }
                         if let Some(h) = host.as_ref() {
                             if !servers_started {
@@ -416,6 +422,7 @@ async fn supervisor(
                                 h.focus.client_disconnected(id);
                             }
                             emit(BackendEvent::Status(host_status(h)));
+                            emit_host_clients(h, &emit);
                         }
                         emit(BackendEvent::PairedClients(config.paired_clients.clone()));
                     }
@@ -513,6 +520,7 @@ async fn supervisor(
                                 }
                             }
                             emit(BackendEvent::Status(host_status(h)));
+                            emit_host_clients(h, &emit);
                         } else if client_running {
                             let _ = client_cmd_tx.send(ClientCmd::FocusRequest).await;
                         }
@@ -593,6 +601,21 @@ fn status_from_config(config: &Config) -> StatusSnapshot {
         Some(Role::Host) => StatusSnapshot::HostWaitingDevice,
         Some(Role::Client) => StatusSnapshot::ClientConnecting,
     }
+}
+
+/// Notifica alla UI l'elenco dei client connessi e chi ha il focus.
+fn emit_host_clients(h: &HostState, emit: &dyn Fn(BackendEvent)) {
+    let mut connected: Vec<String> = h
+        .sessions
+        .keys()
+        .filter_map(|id| h.session_names.get(id).cloned())
+        .collect();
+    connected.sort();
+    let focus = h
+        .focus
+        .active()
+        .and_then(|id| h.session_names.get(&id).cloned());
+    emit(BackendEvent::HostClients { connected, focus });
 }
 
 fn host_status(h: &HostState) -> StatusSnapshot {
@@ -707,6 +730,7 @@ fn handle_host_event(
             h.session_names.insert(id, name);
             h.session_fps.insert(id, fingerprint);
             h.session_cancel.insert(id, cancel);
+            emit_host_clients(h, emit);
         }
         HostEvent::FocusRequest { id } => {
             if h.keyboard.is_none() {
@@ -751,6 +775,7 @@ fn handle_host_event(
                 let _ = tx.try_send(SessionMsg::FocusGranted);
             }
             emit(BackendEvent::Status(host_status(h)));
+            emit_host_clients(h, emit);
             let _ = (config, allowed, dir);
         }
         HostEvent::Disconnected { id } => {
@@ -762,6 +787,7 @@ fn handle_host_event(
                 stop_capture(h);
             }
             emit(BackendEvent::Status(host_status(h)));
+            emit_host_clients(h, emit);
         }
     }
 }

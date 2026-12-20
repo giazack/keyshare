@@ -62,6 +62,13 @@ impl App {
         let model = SetupModel {
             paired_clients: config.paired_clients.clone(),
             configured: role.is_some(),
+            role,
+            shared_keyboard: config.shared_keyboard.clone(),
+            host_keyboard_found: matches!(
+                status,
+                StatusSnapshot::HostLocal | StatusSnapshot::HostRemote { .. }
+            ),
+            host_name: config.host_name.clone(),
             ..Default::default()
         };
 
@@ -80,7 +87,22 @@ impl App {
     fn drain_events(&mut self) {
         for ev in self.backend.poll_events() {
             match ev {
-                BackendEvent::Status(s) => self.status = s,
+                BackendEvent::Status(s) => {
+                    self.model.host_keyboard_found = matches!(
+                        s,
+                        StatusSnapshot::HostLocal | StatusSnapshot::HostRemote { .. }
+                    );
+                    self.model.client_online = matches!(
+                        s,
+                        StatusSnapshot::ClientIdle { .. } | StatusSnapshot::ClientActive
+                    );
+                    self.model.client_active = matches!(s, StatusSnapshot::ClientActive);
+                    self.status = s;
+                }
+                BackendEvent::HostClients { connected, focus } => {
+                    self.model.connected_clients = connected;
+                    self.model.focus_client = focus;
+                }
                 BackendEvent::PairingCode { code, expires_at } => {
                     self.model.code = Some(code);
                     self.code_deadline = Some(expires_at);
@@ -122,11 +144,13 @@ impl App {
         match action {
             SetupAction::ChooseHost => {
                 self.role = Some(Role::Host);
+                self.model.role = Some(Role::Host);
                 self.model.keyboards = list_keyboards();
                 self.screen = Screen::KeyboardChoice;
             }
             SetupAction::ChooseClient => {
                 self.role = Some(Role::Client);
+                self.model.role = Some(Role::Client);
                 self.screen = Screen::ClientPair;
                 self.backend.send(UiCommand::StartClient);
             }
@@ -135,6 +159,8 @@ impl App {
             SetupAction::Continue => {
                 if let Some(device) = self.model.selected.clone() {
                     self.role = Some(Role::Host);
+                    self.model.role = Some(Role::Host);
+                    self.model.shared_keyboard = Some(device.clone());
                     self.backend.send(UiCommand::StartHost { device });
                     self.screen = Screen::HostPairing;
                     self.backend.send(UiCommand::PairNewClient);
@@ -158,12 +184,23 @@ impl App {
                 self.backend.send(UiCommand::PairClient { code, host_addr });
             }
             SetupAction::Back => {
-                self.screen = if self.role.is_none() {
-                    Screen::RoleChoice
-                } else {
-                    Screen::Widget
+                self.screen = match self.screen {
+                    // Dalla scelta tastiera si torna alle impostazioni se già configurato.
+                    Screen::KeyboardChoice if self.role.is_some() => Screen::Settings,
+                    _ if self.role.is_none() => Screen::RoleChoice,
+                    _ => Screen::Widget,
                 };
             }
+            SetupAction::ChangeRole => self.screen = Screen::RoleChoice,
+            SetupAction::OpenKeyboardChoice => {
+                self.model.keyboards = list_keyboards();
+                self.screen = Screen::KeyboardChoice;
+            }
+            SetupAction::OpenHostPairing => {
+                self.screen = Screen::HostPairing;
+                self.backend.send(UiCommand::PairNewClient);
+            }
+            SetupAction::OpenClientPair => self.screen = Screen::ClientPair,
             SetupAction::Quit => {
                 // Chiude solo la finestra di configurazione: torna al quadratino.
                 // Cambiare screen è essenziale: altrimenti il frame dopo il wizard
@@ -183,10 +220,8 @@ impl App {
         match action {
             WidgetAction::Click => self.backend.send(UiCommand::ClickWidget),
             WidgetAction::Configure => {
-                // Tasto destro: apri il wizard iniziale, dove si sceglie se
-                // questo PC condivide la tastiera oppure la riceve.
-                self.model.keyboards = list_keyboards();
-                self.screen = Screen::RoleChoice;
+                // Tasto destro: apre le Impostazioni con lo stato attuale.
+                self.screen = Screen::Settings;
             }
         }
     }

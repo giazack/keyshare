@@ -7,12 +7,14 @@ pub mod widget;
 use egui::Color32;
 
 use crate::backend::{HostCandidate, StatusSnapshot};
-use crate::config::SavedDevice;
+use crate::config::{Role, SavedDevice};
 use crate::devices::KeyboardInfo;
 
 /// Schermata mostrata dal wizard (o il quadratino).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
+    /// Impostazioni: stato attuale, tastiera, client collegati/accoppiati.
+    Settings,
     /// Scelta del ruolo (host/client).
     RoleChoice,
     /// Scelta della tastiera da condividere.
@@ -58,6 +60,14 @@ pub enum SetupAction {
     Quit,
     /// Termina tutta l'app (chiude anche il quadratino).
     QuitApp,
+    /// Dalle impostazioni: torna alla scelta del ruolo (cambio ruolo).
+    ChangeRole,
+    /// Dalle impostazioni: apre la scelta della tastiera.
+    OpenKeyboardChoice,
+    /// Dalle impostazioni: apre la schermata di pairing host.
+    OpenHostPairing,
+    /// Dalle impostazioni: apre la schermata di pairing client.
+    OpenClientPair,
 }
 
 /// Modello del wizard: stato che la UI leggiuca e aggiorna dagli eventi backend.
@@ -87,6 +97,22 @@ pub struct SetupModel {
     pub message: Option<String>,
     /// Configurazione già completata (decide tra "Indietro" e "Esci").
     pub configured: bool,
+    /// Ruolo configurato (None = non configurato).
+    pub role: Option<Role>,
+    /// Tastiera salvata in configurazione (host).
+    pub shared_keyboard: Option<SavedDevice>,
+    /// La tastiera condivisa è attualmente rilevata dal sistema.
+    pub host_keyboard_found: bool,
+    /// Nome dell'host configurato (client).
+    pub host_name: Option<String>,
+    /// Client attualmente connessi all'host (nomi).
+    pub connected_clients: Vec<String>,
+    /// Client che in questo momento ha il focus della tastiera.
+    pub focus_client: Option<String>,
+    /// Client connesso all'host.
+    pub client_online: bool,
+    /// Client con il focus della tastiera.
+    pub client_active: bool,
 }
 
 /// Codice di pairing valido: esattamente 6 cifre ASCII (mai trim/Unicode).
