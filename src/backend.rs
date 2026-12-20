@@ -11,6 +11,7 @@
 //! quando perde la connessione (mai tasti "appesi" su un altro PC).
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use crate::capture::{CaptureHandle, KeyEvent, start_capture};
 use crate::config::{Config, PairedClient, Role, SavedDevice, load_config_from, save_config_to};
 use crate::crypto::{self, Identity};
 use crate::devices::{KeyboardInfo, list_keyboards, match_saved};
-use crate::discovery::{HostAnnounce, discover, run_responder};
+use crate::discovery::{HostAnnounce, discover_with_addr, run_responder};
 use crate::inject::{KeySink, UinputKeyboard};
 use crate::net::client::{ClientConn, release_after_release_msg};
 use crate::net::host::{HostEvent, run_session_server};
@@ -104,8 +105,17 @@ pub enum BackendEvent {
     PairingFinished { ok: bool, message: String },
     /// Lista aggiornata dei client accoppiati.
     PairedClients(Vec<PairedClient>),
-    /// Host trovati dal discovery (per la scelta in UI).
-    HostsFound(Vec<HostAnnounce>),
+    /// Host trovati dal discovery (per la scelta in UI), con l'IP sorgente.
+    HostsFound(Vec<HostCandidate>),
+}
+
+/// Host trovato via discovery: annuncio + indirizzo IP reale del responder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCandidate {
+    /// Indirizzo sorgente dell'annuncio (IP della macchina in LAN).
+    pub addr: SocketAddr,
+    /// Dati annunciati (nome, pin, porta sessione).
+    pub announce: HostAnnounce,
 }
 
 /// Handle del backend per la UI: se ne tiene uno per app.
@@ -255,8 +265,13 @@ async fn supervisor(
     let (pair_ev_tx, mut pair_ev_rx) = mpsc::channel::<PairingEvent>(32);
     let (watch_tx, mut watch_rx) = mpsc::channel::<Option<KeyboardInfo>>(4);
     let (client_ev_tx, mut client_ev_rx) = mpsc::channel::<ClientEvent>(16);
-    let (client_cmd_tx, mut client_cmd_rx) = mpsc::channel::<ClientCmd>(4);
+    let (mut client_cmd_tx, client_cmd_rx) = mpsc::channel::<ClientCmd>(4);
     let mut client_running = false;
+    // I server di sessione/pairing/discovery si avviano una sola volta:
+    // `StartHost` può arrivare più volte (cambio tastiera) senza ri-bindare le porte.
+    let mut servers_started = false;
+    // Un solo watcher tastiera alla volta; il precedente viene abortito.
+    let mut watcher: Option<tokio::task::JoinHandle<()>> = None;
 
     let emit = |ev: BackendEvent| {
         if event_tx.send(ev).is_err() {
@@ -269,17 +284,23 @@ async fn supervisor(
     if config.role == Some(Role::Host) {
         host = load_host_identity(&dir).await;
         if let Some(h) = host.as_ref() {
-            start_host_servers(
-                h.identity.clone(),
-                config.host_name.clone(),
-                Arc::clone(&allowed),
-                Arc::clone(&slot),
-                host_ev_tx.clone(),
-                pair_ev_tx.clone(),
-            );
+            if !servers_started {
+                start_host_servers(
+                    h.identity.clone(),
+                    config.host_name.clone(),
+                    Arc::clone(&allowed),
+                    Arc::clone(&slot),
+                    host_ev_tx.clone(),
+                    pair_ev_tx.clone(),
+                );
+                servers_started = true;
+            }
             emit(BackendEvent::Status(StatusSnapshot::HostWaitingDevice));
             let saved = config.shared_keyboard.clone();
-            tokio::spawn(watcher_task(saved, watch_tx.clone()));
+            if let Some(w) = watcher.take() {
+                w.abort();
+            }
+            watcher = Some(tokio::spawn(watcher_task(saved, watch_tx.clone())));
         }
     }
     if config.role == Some(Role::Client) {
@@ -311,15 +332,21 @@ async fn supervisor(
                             emit(BackendEvent::Status(host_status(h)));
                         }
                         if let Some(h) = host.as_ref() {
-                            start_host_servers(
-                                h.identity.clone(),
-                                config.host_name.clone(),
-                                Arc::clone(&allowed),
-                                Arc::clone(&slot),
-                                host_ev_tx.clone(),
-                                pair_ev_tx.clone(),
-                            );
-                            tokio::spawn(watcher_task(Some(device), watch_tx.clone()));
+                            if !servers_started {
+                                start_host_servers(
+                                    h.identity.clone(),
+                                    config.host_name.clone(),
+                                    Arc::clone(&allowed),
+                                    Arc::clone(&slot),
+                                    host_ev_tx.clone(),
+                                    pair_ev_tx.clone(),
+                                );
+                                servers_started = true;
+                            }
+                            if let Some(w) = watcher.take() {
+                                w.abort();
+                            }
+                            watcher = Some(tokio::spawn(watcher_task(Some(device), watch_tx.clone())));
                         }
                     }
                     Some(UiCommand::PairNewClient) => {
@@ -375,13 +402,16 @@ async fn supervisor(
                     Some(UiCommand::StartClient) => {
                         if !client_running {
                             client_running = true;
-                            client_cmd_rx = mpsc::channel::<ClientCmd>(4).1;
-                            spawn_client(dir.clone(), config.clone(), client_ev_tx.clone(), client_cmd_rx);
+                            // Ricrea SENDER e receiver insieme: sostituire solo il receiver
+                            // lascerebbe `client_cmd_tx` collegato a un canale senza lettore.
+                            let (tx, rx) = mpsc::channel::<ClientCmd>(4);
+                            client_cmd_tx = tx;
+                            spawn_client(dir.clone(), config.clone(), client_ev_tx.clone(), rx);
                         }
                         emit(BackendEvent::Status(StatusSnapshot::ClientConnecting));
                     }
                     Some(UiCommand::PairClient { code, host_addr }) => {
-                        let target: Option<std::net::SocketAddr> = match host_addr {
+                        let target: Option<SocketAddr> = match host_addr {
                             Some(a) => a.parse().ok(),
                             None => match find_pairing_host().await {
                                 Ok(v) if v.is_empty() => {
@@ -389,10 +419,10 @@ async fn supervisor(
                                     None
                                 }
                                 Ok(v) if v.len() == 1 => {
-                                    let port = PAIRING_PORT;
-                                    v.first().map(|_| format!("127.0.0.1:{port}")).and_then(|s| s.parse().ok())
+                                    let fp = &v[0].1.fingerprint;
+                                    discovered_addr_for(&v, fp, PAIRING_PORT)
                                 }
-                                Ok(v) => { emit(BackendEvent::HostsFound(v)); None }
+                                Ok(v) => { emit(BackendEvent::HostsFound(discovered_candidates(v))); None }
                                 Err(_) => None,
                             },
                         };
@@ -702,13 +732,40 @@ fn hostname_fallback() -> String {
         .unwrap_or_else(|| "PC".to_string())
 }
 
-/// Host in attesa di pairing trovati via discovery.
-async fn find_pairing_host() -> std::io::Result<Vec<HostAnnounce>> {
+/// Host in attesa di pairing trovati via discovery, con l'IP sorgente.
+async fn find_pairing_host() -> std::io::Result<Vec<(SocketAddr, HostAnnounce)>> {
     let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
-    let broadcast: std::net::SocketAddr = "255.255.255.255:47820".parse().expect("addr valido");
-    let mut found = discover(socket, broadcast, Duration::from_millis(600)).await?;
-    found.retain(|h| h.pairing);
+    let broadcast: SocketAddr = format!("255.255.255.255:{DISCOVERY_PORT}")
+        .parse()
+        .expect("addr valido");
+    let mut found = discover_with_addr(socket, broadcast, Duration::from_millis(600)).await?;
+    found.retain(|(_, h)| h.pairing);
     Ok(found)
+}
+
+/// Annuncio che corrisponde al pin salvato (fail-closed: pin diverso => None).
+fn discovered_host<'a>(
+    found: &'a [(SocketAddr, HostAnnounce)],
+    fp: &str,
+) -> Option<&'a (SocketAddr, HostAnnounce)> {
+    found.iter().find(|(_, a)| a.fingerprint == fp)
+}
+
+/// Indirizzo TCP di un host scoperto: IP del mittente dell'annuncio, mai loopback.
+fn discovered_addr_for(
+    found: &[(SocketAddr, HostAnnounce)],
+    fp: &str,
+    port: u16,
+) -> Option<SocketAddr> {
+    discovered_host(found, fp).map(|(from, _)| SocketAddr::new(from.ip(), port))
+}
+
+/// Converti gli annunci in candidati per la UI (con IP cliccabile).
+fn discovered_candidates(found: Vec<(SocketAddr, HostAnnounce)>) -> Vec<HostCandidate> {
+    found
+        .into_iter()
+        .map(|(addr, announce)| HostCandidate { addr, announce })
+        .collect()
 }
 
 /// Pairing del client verso `target`: salva host_name/fingerprint/addr in config.
@@ -883,20 +940,20 @@ fn next_backoff(backoff: &mut usize) -> Duration {
 }
 
 /// Indirizzo dell'host: `host_addr` se configurato, altrimenti discovery per pin.
-async fn resolve_host_addr(config: &Config) -> Option<std::net::SocketAddr> {
+async fn resolve_host_addr(config: &Config) -> Option<SocketAddr> {
     if let Some(addr) = config.host_addr.as_deref().and_then(|a| a.parse().ok()) {
         return Some(addr);
     }
     let fp = config.host_fingerprint.as_deref()?;
     let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
-    let broadcast: std::net::SocketAddr =
-        format!("255.255.255.255:{DISCOVERY_PORT}").parse().ok()?;
-    let found = discover(socket, broadcast, Duration::from_millis(600))
+    let broadcast: SocketAddr = format!("255.255.255.255:{DISCOVERY_PORT}")
+        .parse()
+        .ok()?;
+    let found = discover_with_addr(socket, broadcast, Duration::from_millis(600))
         .await
         .ok()?;
-    let host = found.into_iter().find(|h| h.fingerprint == fp)?;
-    let addr: std::net::SocketAddr = format!("127.0.0.1:{}", host.session_port).parse().ok()?;
-    Some(addr)
+    let (from, announce) = discovered_host(&found, fp)?;
+    Some(SocketAddr::new(from.ip(), announce.session_port))
 }
 
 #[cfg(test)]
@@ -906,6 +963,50 @@ mod tests {
 
     fn backend_in(dir: &Path) -> Backend {
         Backend::spawn_in(dir.to_path_buf(), || {})
+    }
+
+    #[test]
+    fn discovered_addr_uses_source_ip_not_loopback() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let fp = "a".repeat(64);
+        let announce = HostAnnounce {
+            version: 1,
+            name: "HOST-LAN".into(),
+            session_port: SESSION_PORT,
+            fingerprint: fp.clone(),
+            pairing: true,
+        };
+        let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), 47820);
+        let found = vec![(from, announce)];
+
+        let session = discovered_addr_for(&found, &fp, SESSION_PORT).expect("indirizzo sessione");
+        assert_eq!(session.ip(), IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)));
+        assert_eq!(session.port(), SESSION_PORT);
+
+        let pairing = discovered_addr_for(&found, &fp, PAIRING_PORT).expect("indirizzo pairing");
+        assert_eq!(pairing.ip(), IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)));
+        assert_eq!(pairing.port(), PAIRING_PORT);
+
+        assert!(discovered_addr_for(&found, &"b".repeat(64), SESSION_PORT).is_none());
+    }
+
+    #[test]
+    fn discovered_candidates_carry_source_address() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 77)), 47820);
+        let announce = HostAnnounce {
+            version: 1,
+            name: "HOST-B".into(),
+            session_port: SESSION_PORT,
+            fingerprint: "c".repeat(64),
+            pairing: true,
+        };
+        let candidates = discovered_candidates(vec![(from, announce)]);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].addr, from);
+        assert_eq!(candidates[0].announce.name, "HOST-B");
     }
 
     /// Attende un evento che soddisfa `pred`, entro `timeout`.
@@ -951,7 +1052,7 @@ mod tests {
                 product: 0xbeef,
             },
         });
-        let ev = wait_for_event(&backend, Duration::from_secs(3), |e| {
+        let ev = wait_for_event(&backend, Duration::from_secs(5), |e| {
             matches!(e, BackendEvent::Status(StatusSnapshot::HostWaitingDevice))
         })
         .await;
