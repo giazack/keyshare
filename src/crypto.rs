@@ -1049,6 +1049,272 @@ pub fn load_or_create_identity(dir: &Path) -> Result<Identity, CryptoError> {
 }
 
 // ---------------------------------------------------------------------------
+// TLS mutuo con certificati pinnati (Task 4; SEC TLS/M11)
+// ---------------------------------------------------------------------------
+
+use std::sync::{Arc, RwLock};
+
+use rustls::pki_types::{ServerName, UnixTime};
+use rustls::{CertificateError, DigitallySignedStruct, Error, SignatureScheme};
+
+/// Fingerprint hex minuscolo di 64 caratteri (SHA-256 del DER): formato dei pin.
+fn is_hex_fp(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Provider crittografico unico del progetto: SEMPRE `ring`, mai mescolare backend
+/// (decisione fissata dal piano). `install_default()` è chiamato una volta sola
+/// all'avvio del runtime ([`install_default_provider`]); i config usano
+/// `builder_with_provider` così non dipendono dallo stato globale.
+#[allow(deprecated)] // provider ring richiesto esplicitamente (SEC-10), nessuna variante PQ
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// Installa il provider `ring` come default di processo, una sola volta all'avvio
+/// (backend/main). Gli errori "già installato" sono tollerati: l'importante è che non
+/// ci sia ambiguità globale sul backend crittografico.
+#[allow(deprecated)] // provider ring richiesto dal piano (SEC-10)
+pub fn install_default_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Algoritmi di firma accettati: quelli dichiarati dal provider `ring`, in ordine di
+/// preferenza. Unica fonte per `supported_verify_schemes` e per la verifica delle
+/// firme di handshake (mai saltare `CertificateVerify`).
+fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
+    crypto_provider().signature_verification_algorithms
+}
+
+/// Verifier lato CLIENT: accetta SOLO il certificato end-entity il cui fingerprint è
+/// quello pinnato. Nessuna PKI, nessuna catena, nessuna validità temporale: l'autentic
+/// azione è il pin (Task 9). Fail-closed su pin malformato.
+#[derive(Debug)]
+struct PinnedServerVerifier {
+    expected_fp: String,
+    algs: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedServerVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, Error> {
+        // Pin malformato: errore di configurazione, mai acceptare per indecisione.
+        if !is_hex_fp(&self.expected_fp) {
+            return Err(Error::General("invalid pinned fingerprint".into()));
+        }
+        // Confronto SOLO sull'end-entity ricevuto (mai su intermedi o su catene).
+        if fingerprint_hex(end_entity.as_ref()) != self.expected_fp {
+            return Err(Error::InvalidCertificate(CertificateError::UnknownIssuer));
+        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algs.supported_schemes()
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        false
+    }
+}
+
+/// Verifier lato SERVER: accetta solo i certificati client il cui fingerprint è in
+/// `allowed`. La lista è letta a OGNI handshake (mai una copia congelata), così un
+/// client rimosso dalla config non può riaprire sessioni (M11).
+#[derive(Debug)]
+struct PinnedClientVerifier {
+    allowed: Arc<RwLock<Vec<String>>>,
+    algs: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl PinnedClientVerifier {
+    /// Snapshot della lista al momento della creazione del config.
+    fn from_slice(paired: &[crate::config::PairedClient]) -> Result<Self, CryptoError> {
+        let mut fps = Vec::with_capacity(paired.len());
+        for p in paired {
+            if !is_hex_fp(&p.fingerprint) {
+                return Err(CryptoError::InvalidInput); // pin malformato: fail-closed
+            }
+            fps.push(p.fingerprint.clone());
+        }
+        Ok(Self {
+            allowed: Arc::new(RwLock::new(fps)),
+            algs: signature_algorithms(),
+        })
+    }
+
+    /// Versione condivisa: Task 9 passa la lista viva della config, aggiornata a caldo.
+    fn from_shared(allowed: Arc<RwLock<Vec<String>>>) -> Result<Self, CryptoError> {
+        for fp in allowed
+            .read()
+            .map_err(|_| CryptoError::PairingFailed)?
+            .iter()
+        {
+            if !is_hex_fp(fp) {
+                return Err(CryptoError::InvalidInput);
+            }
+        }
+        Ok(Self {
+            allowed,
+            algs: signature_algorithms(),
+        })
+    }
+}
+
+impl rustls::server::danger::ClientCertVerifier for PinnedClientVerifier {
+    fn offer_client_auth(&self) -> bool {
+        true // il client certificato è obbligatorio: nessuna sessione senza pair
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        &[] // nessuna PKI: il client non ha un store di root da hints
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<rustls::server::danger::ClientCertVerified, Error> {
+        let fp = fingerprint_hex(end_entity.as_ref());
+        let allowed = self
+            .allowed
+            .read()
+            .map_err(|_| Error::General("pin list poisoned".into()))?;
+        // I fingerprint sono valori pubblici (non segreti): confronto diretto ok.
+        if allowed.contains(&fp) {
+            return Ok(rustls::server::danger::ClientCertVerified::assertion());
+        }
+        Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algs.supported_schemes()
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        false
+    }
+}
+
+/// TLS 1.3 obbligatorio, nessuna negoziazione di versioni inferiori (M11).
+static TLS13_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
+fn tls_versions() -> &'static [&'static rustls::SupportedProtocolVersion] {
+    TLS13_ONLY
+}
+
+/// Config server per la sessione: identità propria + client autorizzati per fingerprint.
+/// `paired` è lo snapshot dei pin al momento della creazione; per una lista viva usare
+/// [`server_tls_config_with_shared`].
+pub fn server_tls_config(
+    identity: &Identity,
+    paired: &[crate::config::PairedClient],
+) -> Result<Arc<rustls::ServerConfig>, CryptoError> {
+    let verifier = PinnedClientVerifier::from_slice(paired)?;
+    server_tls_config_inner(identity, verifier)
+}
+
+/// Come [`server_tls_config`] ma con la lista dei pin condivisa e aggiornabile a caldo
+/// (Task 9: la config vive in un `Arc` e i pin seguono la config salvata su disco).
+pub fn server_tls_config_with_shared(
+    identity: &Identity,
+    allowed: Arc<RwLock<Vec<String>>>,
+) -> Result<Arc<rustls::ServerConfig>, CryptoError> {
+    let verifier = PinnedClientVerifier::from_shared(allowed)?;
+    server_tls_config_inner(identity, verifier)
+}
+
+fn server_tls_config_inner(
+    identity: &Identity,
+    verifier: PinnedClientVerifier,
+) -> Result<Arc<rustls::ServerConfig>, CryptoError> {
+    validate_identity_local(identity)?;
+    let mut cfg = rustls::ServerConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(tls_versions())
+        .map_err(|_| CryptoError::PairingFailed)?
+        .with_client_cert_verifier(Arc::new(verifier))
+        .with_single_cert(vec![identity.certificate_pki()], identity.private_key_pki())
+        .map_err(|_| CryptoError::PairingFailed)?;
+    // Nessun resumption: un client rimosso dai pin non può riprendere una sessione
+    // (M11). Nessun ticket e nessuno storage di sessione sul server.
+    cfg.send_tls13_tickets = 0;
+    cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    cfg.max_early_data_size = 0;
+    Ok(Arc::new(cfg))
+}
+
+/// Config client per la sessione: identità propria + fingerprint host atteso (pin).
+/// Verifier custom (mai `WebPkiServerVerifier`: non c'è PKI), resumption disattivato.
+pub fn client_tls_config(
+    identity: &Identity,
+    expected_host_fp: &str,
+) -> Result<Arc<rustls::ClientConfig>, CryptoError> {
+    validate_identity_local(identity)?;
+    if !is_hex_fp(expected_host_fp) {
+        return Err(CryptoError::InvalidInput); // pin malformato: fail-closed
+    }
+    let mut cfg = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(tls_versions())
+        .map_err(|_| CryptoError::PairingFailed)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedServerVerifier {
+            expected_fp: expected_host_fp.to_string(),
+            algs: signature_algorithms(),
+        }))
+        .with_client_auth_cert(vec![identity.certificate_pki()], identity.private_key_pki())
+        .map_err(|_| CryptoError::PairingFailed)?;
+    cfg.resumption = rustls::client::Resumption::disabled();
+    Ok(Arc::new(cfg))
+} // ---------------------------------------------------------------------------
 // Handshake di pairing (TS3-04..TS3-11; SEC-02/SEC-03/SEC-12)
 // ---------------------------------------------------------------------------
 
@@ -1918,5 +2184,143 @@ mod tests {
             res.is_err(),
             "length enorme di cert_der deve essere rifiutata"
         );
+    }
+
+    // ---------------------------------------------------------------------
+    // TLS mutuo con pin (Task 4; M11)
+    // ---------------------------------------------------------------------
+
+    /// Due identità distinte + la lista dei pin del client per il server.
+    fn tls_pair() -> (Identity, Identity, Vec<crate::config::PairedClient>) {
+        let host = test_identity();
+        let client = test_identity();
+        let paired = vec![crate::config::PairedClient {
+            name: "PC-1".to_string(),
+            fingerprint: client.fingerprint(),
+        }];
+        (host, client, paired)
+    }
+
+    #[tokio::test]
+    async fn pinned_tls_connects_and_exchanges() {
+        let (host, client, paired) = tls_pair();
+        let server_cfg = server_tls_config(&host, &paired).expect("server config");
+        let client_cfg = client_tls_config(&client, &host.fingerprint()).expect("client config");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+            let mut tls = acceptor.accept(stream).await.expect("accept TLS");
+            let msg = crate::protocol::read_session_frame(&mut tls)
+                .await
+                .expect("read frame");
+            assert!(matches!(msg, crate::protocol::SessionMsg::Ping));
+            tls.write_all(
+                &crate::protocol::encode_session_frame(&crate::protocol::SessionMsg::Pong).unwrap(),
+            )
+            .await
+            .unwrap();
+            tls.flush().await.unwrap();
+        });
+
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(client_cfg)
+            .connect(name, tcp)
+            .await
+            .expect("handshake client");
+        tls.write_all(
+            &crate::protocol::encode_session_frame(&crate::protocol::SessionMsg::Ping).unwrap(),
+        )
+        .await
+        .unwrap();
+        tls.flush().await.unwrap();
+        let reply = crate::protocol::read_session_frame(&mut tls)
+            .await
+            .expect("pong");
+        assert!(matches!(reply, crate::protocol::SessionMsg::Pong));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_rejects_wrong_host_fingerprint() {
+        let (host, client, _paired) = tls_pair();
+        let client_cfg = client_tls_config(&client, &"0".repeat(64)).expect("client config");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_cfg = server_tls_config(&host, &[]).expect("server config");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+            // Client non pinnato (lista vuota): il server chiude in handshake.
+            assert!(acceptor.accept(stream).await.is_err());
+        });
+
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        let res = tokio_rustls::TlsConnector::from(client_cfg)
+            .connect(name, tcp)
+            .await;
+        assert!(
+            res.is_err(),
+            "fingerprint host errato deve fallire il handshake"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_rejects_unpaired_client() {
+        let (host, client, _paired) = tls_pair();
+        let client_cfg = client_tls_config(&client, &host.fingerprint()).expect("client config");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_cfg = server_tls_config(&host, &[]).expect("server config"); // nessun pin
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+            assert!(acceptor.accept(stream).await.is_err());
+        });
+
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        // In TLS 1.3 il client può completare localmente prima che il server verifichi
+        // il certificato client: la garanzia vera è che il server rifiuta (assert nel
+        // task qui sopra) e che comunque nessuna comunicazione di sessione è possibile.
+        match tokio_rustls::TlsConnector::from(client_cfg)
+            .connect(name, tcp)
+            .await
+        {
+            Err(_) => {} // rifiuto in handshake: atteso
+            Ok(mut tls) => {
+                let got = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    crate::protocol::read_session_frame(&mut tls),
+                )
+                .await;
+                assert!(
+                    matches!(got, Err(_) | Ok(Err(_))),
+                    "il client non pinnato non deve ottenere nulla dal server"
+                );
+            }
+        }
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn malformed_pin_is_rejected_before_config() {
+        let id = test_identity();
+        // Pin non hex/64 caratteri: fail-closed sia lato client sia lato server.
+        assert!(client_tls_config(&id, "zz").is_err());
+        assert!(client_tls_config(&id, &"a".repeat(63)).is_err());
+        let bad = vec![crate::config::PairedClient {
+            name: "x".into(),
+            fingerprint: "ABC".into(),
+        }];
+        assert!(server_tls_config(&id, &bad).is_err());
     }
 }
