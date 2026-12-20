@@ -164,11 +164,11 @@ pub fn load_config() -> Result<Config>; pub fn save_config(cfg: &Config) -> Resu
 **Files:** Create: `src/crypto.rs`; Modify: `src/lib.rs`
 
 **Interfaces:**
-- Produce: `Identity { pub cert_der: Vec<u8>, pub key_der: Vec<u8> }`; `load_or_create_identity(dir: &Path) -> Result<Identity>` (file `cert.der`, `key.der` 0600); `fingerprint_hex(cert_der: &[u8]) -> String`; `HostInfo { pub name: String, pub fingerprint: String }`; `pub async fn pair_client(stream: &mut TcpStream, identity: &Identity, client_name: &str, code: &str) -> Result<HostInfo>`; `pub async fn accept_pairing(stream: &mut TcpStream, identity: &Identity, host_name: &str, code: &str) -> Result<PairedClient>`.
+- Produce: `Identity` (campi privati `cert_der`/`key_der`, accessori `fingerprint()`, `certificate_pki()`, `private_key_pki()`, nessun `Debug`/`Clone`, `Drop` azzera la chiave); `load_or_create_identity(dir: &Path) -> Result<Identity, CryptoError>` (file `cert.der`, `key.der`, `.identity.lock` 0600; directory identità 0700 creata se manca, genitori devono esistere); `fingerprint_hex(cert_der: &[u8]) -> String`; `PeerInfo { pub name: String, pub fingerprint: String }` (dati del peer per entrambi i lati, mai i propri); `CryptoError`; `PAIRING_TIMEOUT`; `pub async fn pair_client<S: AsyncRead + AsyncWrite + Unpin>(stream: S, code: &str, client_name: &str, identity: &Identity) -> Result<PeerInfo, CryptoError>`; `pub async fn accept_pairing<S: AsyncRead + AsyncWrite + Unpin>(stream: S, identity: &Identity, host_name: &str, code: &str) -> Result<PeerInfo, CryptoError>`; `pub async fn accept_pairing_with_deadline<S: AsyncRead + AsyncWrite + Unpin>(stream: S, identity: &Identity, host_name: &str, code: &str, deadline: tokio::time::Instant) -> Result<PeerInfo, CryptoError>` (cap `min(deadline, now + PAIRING_TIMEOUT)`, scadenza controllata prima di ogni validazione/I/O/crypto).
 
 - [ ] **Step 1:** Test in `crypto.rs` (loopback `TcpListener::bind("127.0.0.1:0")` + `tokio::spawn` per l'host):
   - `identity_created_once`: due chiamate `load_or_create_identity` sullo stesso tempdir danno stesso `cert_der`; fingerprint = 64 hex.
-  - `pairing_with_right_code_pins_both`: client ottiene `HostInfo { fingerprint == fingerprint_hex(host.cert_der), name }`, host ottiene `PairedClient { fingerprint == fingerprint_hex(client.cert_der), name: client_name }`.
+  - `pairing_with_right_code_pins_both`: client ottiene `PeerInfo { fingerprint == fingerprint_hex(host.cert_der), name }`, host ottiene `PeerInfo { fingerprint == fingerprint_hex(client.cert_der), name: client_name }`.
   - `pairing_with_wrong_code_fails_on_both`: codice client `"123456"`, host `"654321"` → entrambe le future ritornano `Err`.
 - [ ] **Step 2:** `cargo test crypto` → FAIL.
 - [ ] **Step 3:** Implementare:
