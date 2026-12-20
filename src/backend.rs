@@ -985,6 +985,11 @@ fn spawn_client(
                             Ok(SessionMsg::Ping) => {
                                 let _ = conn.send(&SessionMsg::Pong).await;
                             }
+                            Ok(SessionMsg::Pong) => {
+                                // Risposta al nostro keepalive: resta connesso.
+                                // Senza questo ramo il Pong cadeva in `Ok(_)` e il
+                                // client si scollegava dopo pochi secondi.
+                            }
                             Ok(_) | Err(_) => break, // chiusura o messaggio inatteso
                         }
                     }
@@ -1296,6 +1301,76 @@ mod tests {
         assert_eq!(released, Some(7));
         assert!(h.focus.active().is_none());
         assert!(matches!(rx.try_recv(), Ok(SessionMsg::Release)));
+    }
+
+    #[tokio::test]
+    async fn client_stays_connected_after_pong() {
+        use crate::protocol::encode_session_frame;
+        use tokio::io::AsyncWriteExt;
+
+        let host_dir = tempdir().unwrap();
+        let client_dir = tempdir().unwrap();
+        let host_id = Arc::new(crypto::load_or_create_identity(host_dir.path()).unwrap());
+        let client_id = crypto::load_or_create_identity(client_dir.path()).unwrap();
+        let allowed = Arc::new(RwLock::new(vec![client_id.fingerprint()]));
+        let tls = crypto::server_tls_config_with_shared(&host_id, allowed).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ping_tx, mut ping_rx) = mpsc::channel::<()>(4);
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut tls) = acceptor.accept(stream).await else {
+                return;
+            };
+            let _ = crate::protocol::read_session_frame(&mut tls).await; // Hello
+            loop {
+                match crate::protocol::read_session_frame(&mut tls).await {
+                    Ok(SessionMsg::Ping) => {
+                        let bytes = encode_session_frame(&SessionMsg::Pong).unwrap();
+                        if tls.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                        let _ = ping_tx.send(()).await;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = Config {
+            role: Some(Role::Client),
+            host_fingerprint: Some(host_id.fingerprint()),
+            host_addr: Some(addr.to_string()),
+            host_name: Some("HOST".into()),
+            ..Default::default()
+        };
+        save_config_to(client_dir.path(), &cfg).unwrap();
+        let _backend = backend_in(client_dir.path());
+
+        // Un Pong non deve chiudere la sessione: dopo il primo Ping arriva
+        // il secondo (~5 s più tardi). Con il bug il client si scollegherebbe.
+        let mut pongs = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(14);
+        while tokio::time::Instant::now() < deadline && pongs < 2 {
+            if tokio::time::timeout(Duration::from_secs(7), ping_rx.recv())
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                pongs += 1;
+            } else {
+                break;
+            }
+        }
+        assert_eq!(
+            pongs, 2,
+            "il client deve restare connesso dopo aver ricevuto Pong"
+        );
     }
 
     #[tokio::test]
