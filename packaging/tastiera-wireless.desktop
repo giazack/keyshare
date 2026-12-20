@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Tastiera Wireless
+Comment=Condividi la tastiera con gli altri PC della rete locale
+Exec=tastiera-wireless --autostart
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

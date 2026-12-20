@@ -1,0 +1,98 @@
+# Tastiera Wireless
+
+Condividi la tastiera fisica collegata a un PC con gli altri PC della stessa rete locale.
+Un piccolo quadratino sempre in primo piano serve a scegliere dove deve scrivere la tastiera:
+clicchi sul quadratino del PC ricevitore e da quel momento i tasti digitati sull'host
+appaiono su quel PC; clicchi di nuovo sull'host per tornare a scrivere in locale.
+
+> Attualmente supportato: **Linux** (desktop X11 o Wayland).
+
+## Come funziona
+
+- **Host** = il PC con la tastiera fisica ( Bluetooth o USB ) collegata. Legge gli eventi
+  con `evdev` e li invia in TLS 1.3 al client attivo.
+- **Client** = un PC ricevitore. Ricrea i tasti con un dispositivo virtuale `uinput`,
+  usando il proprio layout di tastiera locale.
+- I PC si **trovano da soli in rete** tramite discovery UDP. Non devi inserire indirizzi:
+  sull'host generi un **codice monouso di 6 cifre**, lo dici a chi vuoi collegare e lui lo
+  inserisce nel proprio client. Il codice scade dopo 120 secondi e vale per un solo PC.
+- Dopo l'accoppiamento i PC si riconnettono automaticamente senza inserire di nuovo il codice.
+- Solo un client alla volta può avere il focus della tastiera. Cambiando client, o
+  perdendo la connessione, i tasti premuti vengono rilasciati: non restano tasti "appesi".
+
+Il quadratino ha un menu con tasto destro: **Accoppia nuovo PC**, **PC accoppiati**,
+**Cambia tastiera**, **Esci**. È trascinabile. Su Wayland il "sempre in primo piano" non è
+garantito dal compositor: se il quadratino finisce dietro una finestra, spostalo con il mouse.
+
+## Installazione
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gianni/tastiera-wireless/main/install.sh | bash
+```
+
+> Sostituisci `gianni/tastiera-wireless` con il nome reale del repository prima di pubblicare.
+> Puoi usare `TW_REPO=owner/repo` per installare da un fork: la fiducia è di chi lo ospita.
+
+Lo script installa il binario in `~/.local/bin`, la regola udev per l'accesso a
+`/dev/input` e `/dev/uinput`, e l'avvio automatico. La regola `TAG+="uaccess"` dà accesso
+solo agli utenti con una sessione locale attiva (non a un UID fissato): è il comportamento
+standard delle distro e basta rimuovere la regola per revocarlo. Dopo l'installazione,
+avvia `tastiera-wireless` dal menu o rilogga per l'avvio automatico.
+
+Opzioni: `./install.sh --dry-run` mostra le azioni senza eseguirle;
+`./install.sh --uninstall` rimuove binario, regola e autostart;
+`--uninstall --purge` rimuove anche `~/.config/tastiera-wireless`.
+
+## Primo avvio
+
+**Sull'host:** apri l'app → "Questo PC ha la tastiera" → scegli la tastiera dall'elenco →
+"Continua". Compare il codice a 6 cifre con il conto alla rovescia. Chiudi la finestra:
+resta il quadratino, di colore blu (tastiera locale).
+
+**Su ogni client:** apri l'app → "Questo PC la riceve" → inserisci il codice ricevuto →
+"Accoppia". Il quadratino compare grigio (in attesa). Cliccandolo diventa verde e la
+tastiera dell'host inizia a scrivere qui. Sul quadratino dell'host puoi vedere lo stato
+"Attiva su: <PC>".
+
+Se in rete ci sono più host in attesa con lo stesso codice, l'app li elenca e puoi scegliere
+quale collegare. In caso di broadcast bloccato, usa "Opzioni avanzate" e inserisci
+l'indirizzo IP dell'host.
+
+## Sicurezza
+
+- Accoppiamento con **SPAKE2** sul codice monouso: il codice non viaggia mai in chiaro.
+- Dopo il pairing, sessione in **TLS 1.3 mutuo** con certificati self-signed confrontati
+  per fingerprint SHA-256 completo (**pinning**, nessun fallback).
+- Il codice di pairing non viene mai scritto nei log; cartella di configurazione `0700`,
+  file delle chiavi `0600`.
+- Il discovery è solo un suggerimento: non autentica e non trasporta tasti. Un annuncio
+  falsificato non provoca connessioni né accoppiamenti.
+
+## Build da sorgente
+
+```bash
+cargo build --release
+cargo test
+```
+
+Servono Rust edition 2024 e le librerie grafiche di sistema (`libGL`, `libEGL`,
+`libxkbcommon`). Per usare la tastiera serve l'accesso a `/dev/input/event*` e `/dev/uinput`
+(regola udev inclusa in `packaging/`).
+
+## Risoluzione problemi
+
+- **La tastiera non compare nell'elenco:** controlla `ls /dev/input/by-id` e i permessi;
+  dopo aver installato la regola udev, rilogga o esegui `udevadm trigger`.
+- **Il client non trova l'host:** verifica che siano nella stessa rete e che il broadcast
+  UDP non sia bloccato; in alternativa usa "Opzioni avanzate" con l'IP dell'host.
+- **Il codice non funziona:** è monouso e scade dopo 120 secondi; generane uno nuovo.
+
+## Disinstallazione
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gianni/tastiera-wireless/main/install.sh | bash -s -- --uninstall --purge
+```
+
+## Licenza
+
+MIT — vedi `LICENSE`.
