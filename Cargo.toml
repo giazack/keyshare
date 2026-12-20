@@ -13,7 +13,7 @@ eframe = "0.35.0"
 evdev = "0.13.2"
 hex = "0.4.3"
 hmac = "0.12.1"
-postcard = "1.2.0"
+postcard = { version = "1.2.0", features = ["alloc"] }
 rand = "0.10.5"
 rcgen = "0.14.12"
 rustls-pki-types = "1.16.0"

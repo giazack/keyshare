@@ -11,7 +11,10 @@ use anyhow::Context as _; // per .context() su Result
 use std::os::unix::ffi::OsStrExt;
 
 #[cfg(unix)]
-use libc::{close, fchmod, fstat, openat, renameat, AT_FDCWD, O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_NOCTTY, O_NOFOLLOW, O_RDONLY, S_IFDIR, S_IFMT, S_IFREG};
+use libc::{
+    AT_FDCWD, O_CLOEXEC, O_DIRECTORY, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, S_IFDIR, S_IFMT,
+    S_IFREG, close, fchmod, fstat, openat, renameat,
+};
 
 /// Limite di guardia sul file config: `paired_clients` è il campo grande (~150 B
 /// per fingerprint), 4 MiB copre migliaia di client; un JSON reale è < 1 KB.
@@ -72,7 +75,8 @@ fn config_dir_from(xdg: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = xdg.filter(|p| p.is_absolute()) {
         return Some(p.join("tastiera-wireless"));
     }
-    home.filter(|h| h.is_absolute()).map(|h| h.join(".config").join("tastiera-wireless"))
+    home.filter(|h| h.is_absolute())
+        .map(|h| h.join(".config").join("tastiera-wireless"))
 }
 
 /// Directory di configurazione reale, se determinabile da XDG/HOME.
@@ -92,7 +96,8 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// Messaggio d'errore condiviso quando XDG/HOME non sono determinabili.
-const ENV_DIR_ERR: &str = "directory di configurazione non determinabile (HOME/XDG_CONFIG_HOME assenti o non assoluti)";
+const ENV_DIR_ERR: &str =
+    "directory di configurazione non determinabile (HOME/XDG_CONFIG_HOME assenti o non assoluti)";
 
 /// Valida un path per l'uso I/O della config: assoluto, non vuoto, non radice,
 /// nessun `..`/`.` nei componenti. Evita traversal e scritture fuori posto.
@@ -103,7 +108,10 @@ fn validate_dir_for_io(dir: &Path) -> Result<(), anyhow::Error> {
         anyhow::bail!("path di configurazione vuoto");
     }
     if !dir.is_absolute() {
-        anyhow::bail!("path di configurazione relativo (atteso assoluto): {}", dir.display());
+        anyhow::bail!(
+            "path di configurazione relativo (atteso assoluto): {}",
+            dir.display()
+        );
     }
     if dir.file_name().is_none() {
         anyhow::bail!("path di configurazione è la radice: {}", dir.display());
@@ -111,7 +119,10 @@ fn validate_dir_for_io(dir: &Path) -> Result<(), anyhow::Error> {
     for comp in dir.components() {
         match comp {
             Component::ParentDir | Component::CurDir => {
-                anyhow::bail!("path di configurazione contiene '..' o '.': {}", dir.display());
+                anyhow::bail!(
+                    "path di configurazione contiene '..' o '.': {}",
+                    dir.display()
+                );
             }
             _ => {}
         }
@@ -124,9 +135,10 @@ fn is_valid_fingerprint(fp: &str) -> bool {
     fp.len() == 64 && fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Limite di lunghezza dei nomi mostrati in UI/discovery: evita config da 4 MiB
-/// pieni di byte che poi viaggiano su datagrammi UDP e nei log.
-const MAX_NAME_LEN: usize = 128;
+/// Limite di lunghezza dei nomi mostrati in UI/discovery e validati sul wire:
+/// evita config da 4 MiB pieni di byte che poi viaggiano su datagrammi UDP e
+/// nei log, e i frame di sessione. Visibile al crate per i test di confine.
+pub(crate) const MAX_NAME_LEN: usize = 128;
 /// `host_addr` è un indirizzo host forzato dal client: deve parsearsi come SocketAddr.
 fn valid_host_addr(s: &str) -> bool {
     s.parse::<std::net::SocketAddr>().is_ok()
@@ -137,23 +149,52 @@ const MAX_PAIRED_CLIENTS: usize = 1024;
 
 /// Caratteri di controllo, direzionali/bidi e formati che possono alterare la
 /// visualizzazione in UI/log o introdurre sequenze ANSI/escape. `is_control()`
-/// copre solo C0/C1/DEL, non i caratteri invisibili (U+202E RLO, U+2066-U+2069,
-/// U+200E/F, U+FEFF, …).
+/// copre solo C0/C1/DEL, non i caratteri invisibili (U+061C ALM, U+202E RLO,
+/// U+2066-U+2069, U+206A-U+206F deprecati, U+180E, U+200E/F, U+FEFF, …).
 fn is_bidi_or_format(c: char) -> bool {
-    matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2069 | 0x2028 | 0x2029 | 0xFEFF)
+    matches!(
+        c as u32,
+        0x061C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x2028 | 0x2029
+            | 0xFEFF
+    )
+}
+
+/// Motivo di rifiuto del nome secondo la politica condivisa: config e nomi che
+/// viaggiano sui frame di rete (protocollo) usano una sola composizione, così
+/// le due regole non possono divergere in futuro.
+pub(crate) enum NameIssue {
+    /// Oltre [`MAX_NAME_LEN`] byte UTF-8.
+    TooLong,
+    /// Caratteri di controllo/bidi/formati invisibili.
+    BadChars,
+}
+
+/// Applica la politica completa dei nomi: `None` se conforme, `Some` del
+/// primo motivo di rifiuto (limite, poi caratteri). Fonte unica per config e
+/// protocollo.
+pub(crate) fn name_issue(name: &str) -> Option<NameIssue> {
+    if name.len() > MAX_NAME_LEN {
+        return Some(NameIssue::TooLong);
+    }
+    if name.chars().any(|c| c.is_control() || is_bidi_or_format(c)) {
+        return Some(NameIssue::BadChars);
+    }
+    None
 }
 
 /// Nome tastiera/client: entro il limite e senza caratteri di controllo o
 /// direzionali (evita injection nei log/UI e spoofing visivo). Il limite è in
-/// byte UTF-8, non in caratteri.
+/// byte UTF-8, non in caratteri. I messaggi specificano il motivo violato.
 fn validate_device_name(name: &str) -> Result<(), anyhow::Error> {
-    if name.len() > MAX_NAME_LEN {
-        anyhow::bail!("nome troppo lungo (max {MAX_NAME_LEN} byte UTF-8)");
+    match name_issue(name) {
+        None => Ok(()),
+        Some(NameIssue::TooLong) => {
+            anyhow::bail!("nome troppo lungo (max {MAX_NAME_LEN} byte UTF-8)");
+        }
+        Some(NameIssue::BadChars) => {
+            anyhow::bail!("il nome contiene caratteri di controllo o direzionali");
+        }
     }
-    if name.chars().any(|c| c.is_control() || is_bidi_or_format(c)) {
-        anyhow::bail!("il nome contiene caratteri di controllo o direzionali");
-    }
-    Ok(())
 }
 
 /// Validazione shared tra load e save. Messaggi con solo campo/indice, MAI il
@@ -166,7 +207,9 @@ fn validate_config(cfg: &Config) -> Result<(), anyhow::Error> {
         // dei nomi tastiera/client, così niente newline o sequenze ANSI/escape.
         validate_device_name(name).context("host_name")?;
     }
-    if let Some(addr) = &cfg.host_addr && !valid_host_addr(addr) {
+    if let Some(addr) = &cfg.host_addr
+        && !valid_host_addr(addr)
+    {
         anyhow::bail!("host_addr non è un indirizzo valido (atteso ip:porta)");
     }
     if let Some(dev) = &cfg.shared_keyboard {
@@ -176,7 +219,9 @@ fn validate_config(cfg: &Config) -> Result<(), anyhow::Error> {
     if cfg.paired_clients.len() > MAX_PAIRED_CLIENTS {
         anyhow::bail!("troppi client accoppiati (max {MAX_PAIRED_CLIENTS})");
     }
-    if let Some(fp) = &cfg.host_fingerprint && !is_valid_fingerprint(fp) {
+    if let Some(fp) = &cfg.host_fingerprint
+        && !is_valid_fingerprint(fp)
+    {
         anyhow::bail!("host_fingerprint deve essere hex minuscolo di 64 caratteri");
     }
     let mut seen: HashSet<&str> = HashSet::new();
@@ -221,7 +266,10 @@ pub fn load_config_from(dir: &Path) -> Result<Config, anyhow::Error> {
         Ok(fd) => fd,
         Err(e) => {
             // File non esiste: ritorna config default (prima esecuzione).
-            if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)) {
+            if e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }) {
                 return Ok(Config::default());
             }
             return Err(e);
@@ -244,7 +292,8 @@ pub fn load_config_from(dir: &Path) -> Result<Config, anyhow::Error> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
     let ret = unsafe { fstat(file_fd, stat.as_mut_ptr()) };
     if ret < 0 {
-        return Err(std::io::Error::last_os_error()).with_context(|| format!("fstat {}", file.display()));
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("fstat {}", file.display()));
     }
     let st = unsafe { *stat.assume_init_ref() };
 
@@ -332,8 +381,13 @@ fn open_dirfd(dir: &Path) -> Result<i32, anyhow::Error> {
             continue;
         }
         match err.raw_os_error() {
-            Some(libc::ENOENT) => bail!("directory di configurazione non esiste: {}", dir.display()),
-            Some(libc::ELOOP) => bail!("{} è un symlink o contiene un loop di symlink", dir.display()),
+            Some(libc::ENOENT) => {
+                bail!("directory di configurazione non esiste: {}", dir.display())
+            }
+            Some(libc::ELOOP) => bail!(
+                "{} è un symlink o contiene un loop di symlink",
+                dir.display()
+            ),
             Some(libc::ENOTDIR) | Some(libc::EISDIR) => {
                 bail!("{} non è una directory", dir.display());
             }
@@ -346,7 +400,8 @@ fn open_dirfd(dir: &Path) -> Result<i32, anyhow::Error> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
     let ret = unsafe { fstat(fd, stat.as_mut_ptr()) };
     if ret < 0 {
-        return Err(std::io::Error::last_os_error()).with_context(|| format!("fstat {}", dir.display()));
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("fstat {}", dir.display()));
     }
     let st = unsafe { *stat.assume_init_ref() };
     if (st.st_mode & S_IFMT) != S_IFDIR {
@@ -361,8 +416,7 @@ fn open_dirfd(dir: &Path) -> Result<i32, anyhow::Error> {
 fn open_config_json(dir_fd: i32, file: &Path) -> Result<i32, anyhow::Error> {
     use anyhow::{Context as _, bail};
 
-    let cstr = std::ffi::CString::new("config.json")
-        .expect("costante ASCII");
+    let cstr = std::ffi::CString::new("config.json").expect("costante ASCII");
     let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
 
     // Retry su EINTR (segnale consegnato durante l'apertura).
@@ -376,11 +430,13 @@ fn open_config_json(dir_fd: i32, file: &Path) -> Result<i32, anyhow::Error> {
             continue;
         }
         match err.raw_os_error() {
-            Some(libc::ENOENT) => return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "config.json non esiste",
-            ))
-            .with_context(|| format!("apertura {}", file.display())),
+            Some(libc::ENOENT) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "config.json non esiste",
+                ))
+                .with_context(|| format!("apertura {}", file.display()));
+            }
             Some(libc::ELOOP) => bail!("config.json è un symlink: rifiutato"),
             Some(libc::ENOTDIR) | Some(libc::EISDIR) => {
                 bail!("{} non è un file regolare", file.display());
@@ -407,7 +463,11 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
     let mut data = serde_json::to_vec_pretty(cfg).context("serializzazione config")?;
     data.push(b'\n');
     if data.len() as u64 > MAX_CONFIG_BYTES {
-        bail!("config troppo grande ({0} byte, limite {1})", data.len(), MAX_CONFIG_BYTES);
+        bail!(
+            "config troppo grande ({0} byte, limite {1})",
+            data.len(),
+            MAX_CONFIG_BYTES
+        );
     }
 
     // La dir: se manca la creiamo già 0700 (no finestra 0755 dopo chmod); se
@@ -452,7 +512,8 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
     // segue). Il mode 0o700 è garantito anche se l'umask ha bit owner.
     let ret = unsafe { fchmod(dir_fd, 0o700) };
     if ret < 0 {
-        return Err(std::io::Error::last_os_error()).with_context(|| format!("chmod 0700 {}", dir.display()));
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("chmod 0700 {}", dir.display()));
     }
 
     // Nome tmp univoco (pid + contatore) nella STESSA directory del target: il
@@ -503,7 +564,8 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
         let target_cstr = std::ffi::CString::new("config.json").expect("costante ASCII");
         let ret = unsafe { renameat(dir_fd, tmp_cstr.as_ptr(), dir_fd, target_cstr.as_ptr()) };
         if ret < 0 {
-            return Err(std::io::Error::last_os_error()).with_context(|| format!("rename atomico {}", tmp.display()));
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("rename atomico {}", tmp.display()));
         }
 
         // fsync della directory best-effort (durabilità della entry): riusiamo il
@@ -522,18 +584,14 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
 /// Legge la config dalla directory di configurazione reale. `Err` se l'ambiente
 /// (XDG/HOME) non è determinabile: MAI usare la cwd, MAI panicare qui.
 pub fn load_config() -> Result<Config, anyhow::Error> {
-    let dir = try_config_dir().ok_or_else(|| {
-        anyhow::anyhow!(ENV_DIR_ERR)
-    })?;
+    let dir = try_config_dir().ok_or_else(|| anyhow::anyhow!(ENV_DIR_ERR))?;
     load_config_from(&dir)
 }
 
 /// Scrive la config nella directory di configurazione reale. `Err` se l'ambiente
 /// (XDG/HOME) non è determinabile: MAI usare la cwd, MAI panicare qui.
 pub fn save_config(cfg: &Config) -> Result<(), anyhow::Error> {
-    let dir = try_config_dir().ok_or_else(|| {
-        anyhow::anyhow!(ENV_DIR_ERR)
-    })?;
+    let dir = try_config_dir().ok_or_else(|| anyhow::anyhow!(ENV_DIR_ERR))?;
     save_config_to(&dir, cfg)
 }
 
@@ -607,18 +665,43 @@ mod tests {
     fn invalid_fingerprints_rejected() {
         let d = tempfile::tempdir().unwrap();
         let cases: Vec<Config> = vec![
-            Config { host_fingerprint: Some("A".repeat(64)), ..Config::default() },
-            Config { paired_clients: vec![PairedClient { name: "x".into(), fingerprint: "a".repeat(63) }], ..Config::default() },
-            Config { paired_clients: vec![PairedClient { name: "x".into(), fingerprint: "g".repeat(64) }], ..Config::default() },
+            Config {
+                host_fingerprint: Some("A".repeat(64)),
+                ..Config::default()
+            },
+            Config {
+                paired_clients: vec![PairedClient {
+                    name: "x".into(),
+                    fingerprint: "a".repeat(63),
+                }],
+                ..Config::default()
+            },
+            Config {
+                paired_clients: vec![PairedClient {
+                    name: "x".into(),
+                    fingerprint: "g".repeat(64),
+                }],
+                ..Config::default()
+            },
         ];
         // anyhow: to_string() mostra solo il contesto più esterno; cateniamo tutta la
         // catena per verificare sia l'indice che l'assenza del valore grezzo.
         for c in cases {
-            std::fs::write(d.path().join("config.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+            std::fs::write(
+                d.path().join("config.json"),
+                serde_json::to_vec(&c).unwrap(),
+            )
+            .unwrap();
             let err = load_config_from(d.path()).expect_err("fingerprint invalido");
             let msg = full_chain(&err);
-            assert!(!msg.contains(&"A".repeat(16)), "errore non deve leakare il fingerprint: {msg}");
-            assert!(!msg.contains(&"g".repeat(16)), "errore non deve leakare il fingerprint: {msg}");
+            assert!(
+                !msg.contains(&"A".repeat(16)),
+                "errore non deve leakare il fingerprint: {msg}"
+            );
+            assert!(
+                !msg.contains(&"g".repeat(16)),
+                "errore non deve leakare il fingerprint: {msg}"
+            );
             std::fs::remove_file(d.path().join("config.json")).unwrap();
         }
     }
@@ -629,22 +712,38 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let c = Config {
             paired_clients: vec![
-                PairedClient { name: "A".into(), fingerprint: "a".repeat(64) },
-                PairedClient { name: "B".into(), fingerprint: "a".repeat(64) },
+                PairedClient {
+                    name: "A".into(),
+                    fingerprint: "a".repeat(64),
+                },
+                PairedClient {
+                    name: "B".into(),
+                    fingerprint: "a".repeat(64),
+                },
             ],
             ..Config::default()
         };
         // Il save rifiuterebbe la config con duplicati (validate_config): verifichiamo il load.
-        std::fs::write(d.path().join("config.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+        std::fs::write(
+            d.path().join("config.json"),
+            serde_json::to_vec(&c).unwrap(),
+        )
+        .unwrap();
         let err = load_config_from(d.path()).expect_err("duplicati");
         let msg = full_chain(&err); // to_string() mostra solo il contesto più esterno
-        assert!(msg.contains('[') && msg.contains(']'), "indice nel messaggio: {msg}");
+        assert!(
+            msg.contains('[') && msg.contains(']'),
+            "indice nel messaggio: {msg}"
+        );
         assert!(!msg.contains(&"a".repeat(16)));
 
         // Stesso fingerprint host e client: cert diversi, nessuna duplicazione.
         let ok = Config {
             host_fingerprint: Some("a".repeat(64)),
-            paired_clients: vec![PairedClient { name: "A".into(), fingerprint: "a".repeat(64) }],
+            paired_clients: vec![PairedClient {
+                name: "A".into(),
+                fingerprint: "a".repeat(64),
+            }],
             ..Config::default()
         };
         save_config_to(d.path(), &ok).unwrap();
@@ -700,7 +799,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn save_over_existing_symlink_replaces_link() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let d = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("target.json");
@@ -708,7 +807,11 @@ mod tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
         symlink(&target, d.path().join("config.json")).unwrap();
 
-        let saved = Config { role: Some(Role::Host), host_name: Some("pc".into()), ..Config::default() };
+        let saved = Config {
+            role: Some(Role::Host),
+            host_name: Some("pc".into()),
+            ..Config::default()
+        };
         save_config_to(d.path(), &saved).unwrap();
 
         // Il link è stato sostituito da un file regular (rename(2) non segue mai
@@ -716,7 +819,11 @@ mod tests {
         let meta = std::fs::symlink_metadata(d.path().join("config.json")).unwrap();
         assert!(meta.is_file() && !meta.is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), br#"{"target": "intatto"}"#);
-        let tperm = std::fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+        let tperm = std::fs::symlink_metadata(&target)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(tperm, 0o644, "i permessi del target devono restare intatti");
 
         // Rileggiamo quello che abbiamo scritto.
@@ -735,8 +842,16 @@ mod tests {
             d.path().join(".."), // join ".." → componente ParentDir anche se il dir esiste
         ];
         for p in cases {
-            assert!(load_config_from(&p).is_err(), "load di {:?} deve fallire", p);
-            assert!(save_config_to(&p, &Config::default()).is_err(), "save di {:?} deve fallire", p);
+            assert!(
+                load_config_from(&p).is_err(),
+                "load di {:?} deve fallire",
+                p
+            );
+            assert!(
+                save_config_to(&p, &Config::default()).is_err(),
+                "save di {:?} deve fallire",
+                p
+            );
         }
     }
 
@@ -746,18 +861,29 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(
             d.path().join("config.json"),
-            format!(r#"{{"host_name": "{}"}}"#, "a".repeat(MAX_CONFIG_BYTES as usize)),
+            format!(
+                r#"{{"host_name": "{}"}}"#,
+                "a".repeat(MAX_CONFIG_BYTES as usize)
+            ),
         )
         .unwrap();
-        let msg = load_config_from(d.path()).expect_err("troppo grande").to_string();
-        assert!(msg.contains(&MAX_CONFIG_BYTES.to_string()), "size nel messaggio: {msg}");
+        let msg = load_config_from(d.path())
+            .expect_err("troppo grande")
+            .to_string();
+        assert!(
+            msg.contains(&MAX_CONFIG_BYTES.to_string()),
+            "size nel messaggio: {msg}"
+        );
     }
 
     /// Config oversized rifiutata in save prima di ogni I/O (dir vuota dopo).
     #[test]
     fn oversized_config_save_rejected() {
         let d = tempfile::tempdir().unwrap();
-        let c = Config { host_name: Some("a".repeat(5 * 1024 * 1024)), ..Config::default() };
+        let c = Config {
+            host_name: Some("a".repeat(5 * 1024 * 1024)),
+            ..Config::default()
+        };
         assert!(save_config_to(d.path(), &c).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0); // niente file né tmp creati
     }
@@ -773,28 +899,52 @@ mod tests {
         // Load: config.json con host_name troppo lungo → Err con il limite nel msg.
         std::fs::write(
             d.path().join("config.json"),
-            serde_json::to_vec(&Config { host_name: Some(long.clone()), ..Config::default() })
-                .unwrap(),
+            serde_json::to_vec(&Config {
+                host_name: Some(long.clone()),
+                ..Config::default()
+            })
+            .unwrap(),
         )
         .unwrap();
         // to_string() mostra solo il contesto più esterno; full_chain arriva
         // alla causa valida con il limite.
         let err = load_config_from(d.path()).expect_err("host_name troppo lungo");
         let msg = full_chain(&err);
-        assert!(msg.contains(&MAX_NAME_LEN.to_string()), "limite nel messaggio: {msg}");
+        assert!(
+            msg.contains(&MAX_NAME_LEN.to_string()),
+            "limite nel messaggio: {msg}"
+        );
 
         // Save con lo stesso caso → Err prima di ogni I/O, dir vuota.
-        assert!(save_config_to(
-            d.path(),
-            &Config { host_name: Some(long.clone()), ..Config::default() }
-        )
-        .is_err());
+        assert!(
+            save_config_to(
+                d.path(),
+                &Config {
+                    host_name: Some(long.clone()),
+                    ..Config::default()
+                }
+            )
+            .is_err()
+        );
         std::fs::remove_file(d.path().join("config.json")).unwrap();
 
         // Device name (shared_keyboard e client accoppiato): load e save.
         for cfg in [
-            Config { shared_keyboard: Some(SavedDevice { name: long.clone(), vendor: 1, product: 2 }), ..Config::default() },
-            Config { paired_clients: vec![PairedClient { name: long, fingerprint: "a".repeat(64) }], ..Config::default() },
+            Config {
+                shared_keyboard: Some(SavedDevice {
+                    name: long.clone(),
+                    vendor: 1,
+                    product: 2,
+                }),
+                ..Config::default()
+            },
+            Config {
+                paired_clients: vec![PairedClient {
+                    name: long,
+                    fingerprint: "a".repeat(64),
+                }],
+                ..Config::default()
+            },
         ] {
             assert!(save_config_to(d.path(), &cfg).is_err());
             assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0); // niente file né tmp residuo
@@ -809,12 +959,37 @@ mod tests {
         }
     }
 
+    /// Nome esattamente al limite [`MAX_NAME_LEN`] accettato, un byte oltre
+    /// rifiutato: confina il valore condiviso con quello verificato lato
+    /// protocollo (`validate_peer_name`/`validate`). Include un round-trip
+    /// completo save→load del nome al limite.
+    #[test]
+    fn name_boundary_exact_len() {
+        let ok: String = "x".repeat(MAX_NAME_LEN);
+        validate_device_name(&ok).expect("nome esatto a MAX_NAME_LEN deve passare");
+        validate_device_name(&format!("{ok}x"))
+            .expect_err("un byte oltre il limite deve essere rifiutato");
+
+        // Round-trip completo: un nome al limite sopravvive a save→load.
+        let d = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            host_name: Some(ok.clone()),
+            ..Config::default()
+        };
+        save_config_to(d.path(), &cfg).expect("salvataggio con nome al limite");
+        let loaded = load_config_from(d.path()).expect("ricarico con nome al limite");
+        assert_eq!(loaded.host_name.as_deref(), Some(ok.as_str()));
+    }
+
     /// Save rifiuta fingerprint invalidi (config che load rileggerebbe male):
     /// nessun config.json creato.
     #[test]
     fn save_rejects_invalid_fingerprint() {
         let d = tempfile::tempdir().unwrap();
-        let c = Config { host_fingerprint: Some("A".repeat(64)), ..Config::default() };
+        let c = Config {
+            host_fingerprint: Some("A".repeat(64)),
+            ..Config::default()
+        };
         assert!(save_config_to(d.path(), &c).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
     }
@@ -825,8 +1000,13 @@ mod tests {
     fn sanitized_deser_error_leaks_no_value() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("config.json"), br#"{"role": "Admin"}"#).unwrap();
-        let msg = load_config_from(d.path()).expect_err("ruolo invalido").to_string();
-        assert!(!msg.contains("Admin"), "nessun valore grezzo negli errori: {msg}");
+        let msg = load_config_from(d.path())
+            .expect_err("ruolo invalido")
+            .to_string();
+        assert!(
+            !msg.contains("Admin"),
+            "nessun valore grezzo negli errori: {msg}"
+        );
     }
 
     /// `config_dir_from` è puro e non panica: ambiente presente → Some,
@@ -838,8 +1018,14 @@ mod tests {
         assert_eq!(config_dir_from(None, Some(Path::new("relative"))), None);
         let xdg = PathBuf::from("/xdg");
         let home = PathBuf::from("/home/u");
-        assert_eq!(config_dir_from(Some(&xdg), Some(&home)), Some(xdg.join("tastiera-wireless")));
-        assert_eq!(config_dir_from(Some(&xdg), None), Some(xdg.join("tastiera-wireless")));
+        assert_eq!(
+            config_dir_from(Some(&xdg), Some(&home)),
+            Some(xdg.join("tastiera-wireless"))
+        );
+        assert_eq!(
+            config_dir_from(Some(&xdg), None),
+            Some(xdg.join("tastiera-wireless"))
+        );
         assert_eq!(
             config_dir_from(None, Some(&home)),
             Some(home.join(".config").join("tastiera-wireless"))
@@ -879,11 +1065,21 @@ mod tests {
         std::fs::write(&file, br#"{"role": "Client"}"#).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let saved = Config { role: Some(Role::Host), host_name: Some("x".into()), ..Config::default() };
+        let saved = Config {
+            role: Some(Role::Host),
+            host_name: Some("x".into()),
+            ..Config::default()
+        };
         save_config_to(&nested, &saved).unwrap();
 
-        assert_eq!(std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let names: Vec<String> = std::fs::read_dir(&nested)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -904,7 +1100,12 @@ mod tests {
         assert!(sub.join("config.json").is_file());
         for p in [d.path().join("a"), sub.clone()] {
             let m = std::fs::metadata(&p).unwrap();
-            assert_eq!(m.permissions().mode() & 0o777, 0o700, "{} non è 0700", p.display());
+            assert_eq!(
+                m.permissions().mode() & 0o777,
+                0o700,
+                "{} non è 0700",
+                p.display()
+            );
         }
     }
 
@@ -915,7 +1116,9 @@ mod tests {
     fn corrupt_json_is_an_error_not_default() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("config.json"), b"{not json").unwrap();
-        let msg = load_config_from(d.path()).expect_err("corrotto").to_string();
+        let msg = load_config_from(d.path())
+            .expect_err("corrotto")
+            .to_string();
         assert!(!msg.contains("{not json"));
     }
 
@@ -932,8 +1135,14 @@ mod tests {
             host_addr: Some("192.168.1.11:9043".into()),
             host_fingerprint: Some("ab".repeat(32)), // hex minuscolo valido
             paired_clients: vec![
-                PairedClient { name: "PC-1 'quotato' 🎹".into(), fingerprint: "a".repeat(64) },
-                PairedClient { name: String::new(), fingerprint: "b".repeat(64) }, // nome vuoto accettato (solo display)
+                PairedClient {
+                    name: "PC-1 'quotato' 🎹".into(),
+                    fingerprint: "a".repeat(64),
+                },
+                PairedClient {
+                    name: String::new(),
+                    fingerprint: "b".repeat(64),
+                }, // nome vuoto accettato (solo display)
             ],
         };
         save_config_to(d.path(), &c).unwrap();
@@ -947,7 +1156,10 @@ mod tests {
     fn control_and_bidi_names_rejected() {
         let d = tempfile::tempdir().unwrap();
         // Caratteri di controllo (C0, C1, DEL) e bidi/formati che is_control() non copre.
-        let bad_chars: Vec<char> = vec!['\t', '\n', '\r', '\x0b', '\x0c', '\x7f', '\u{200B}', '\u{202E}', '\u{FEFF}'];
+        let bad_chars: Vec<char> = vec![
+            '\t', '\n', '\r', '\x0b', '\x0c', '\x7f', '\u{061C}', '\u{180E}', '\u{200B}',
+            '\u{2028}', '\u{202E}', '\u{206F}', '\u{FEFF}',
+        ];
 
         for c in &bad_chars {
             let bad_name = format!("pc{}nome", c); // un carattere basta a violare il filtro
@@ -955,64 +1167,98 @@ mod tests {
             // host_name: load e save.
             std::fs::write(
                 d.path().join("config.json"),
-                serde_json::to_vec(&Config { host_name: Some(bad_name.clone()), ..Config::default() })
-                    .unwrap(),
+                serde_json::to_vec(&Config {
+                    host_name: Some(bad_name.clone()),
+                    ..Config::default()
+                })
+                .unwrap(),
             )
             .unwrap();
             assert!(load_config_from(d.path()).is_err(), "host_name con {:?}", c);
             std::fs::remove_file(d.path().join("config.json")).unwrap();
 
-            assert!(save_config_to(
-                d.path(),
-                &Config { host_name: Some(bad_name.clone()), ..Config::default() }
-            )
-            .is_err());
+            assert!(
+                save_config_to(
+                    d.path(),
+                    &Config {
+                        host_name: Some(bad_name.clone()),
+                        ..Config::default()
+                    }
+                )
+                .is_err()
+            );
             assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0); // niente file né tmp residuo
 
             // shared_keyboard.name: load e save.
             std::fs::write(
                 d.path().join("config.json"),
                 serde_json::to_vec(&Config {
-                    shared_keyboard: Some(SavedDevice { name: bad_name.clone(), vendor: 1, product: 2 }),
+                    shared_keyboard: Some(SavedDevice {
+                        name: bad_name.clone(),
+                        vendor: 1,
+                        product: 2,
+                    }),
                     ..Config::default()
                 })
                 .unwrap(),
             )
             .unwrap();
-            assert!(load_config_from(d.path()).is_err(), "shared_keyboard.name con {:?}", c);
+            assert!(
+                load_config_from(d.path()).is_err(),
+                "shared_keyboard.name con {:?}",
+                c
+            );
             std::fs::remove_file(d.path().join("config.json")).unwrap();
 
-            assert!(save_config_to(
-                d.path(),
-                &Config {
-                    shared_keyboard: Some(SavedDevice { name: bad_name.clone(), vendor: 1, product: 2 }),
-                    ..Config::default()
-                }
-            )
-            .is_err());
+            assert!(
+                save_config_to(
+                    d.path(),
+                    &Config {
+                        shared_keyboard: Some(SavedDevice {
+                            name: bad_name.clone(),
+                            vendor: 1,
+                            product: 2
+                        }),
+                        ..Config::default()
+                    }
+                )
+                .is_err()
+            );
             assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
 
             // paired_clients[i].name: load e save.
             std::fs::write(
                 d.path().join("config.json"),
                 serde_json::to_vec(&Config {
-                    paired_clients: vec![PairedClient { name: bad_name.clone(), fingerprint: "a".repeat(64) }],
+                    paired_clients: vec![PairedClient {
+                        name: bad_name.clone(),
+                        fingerprint: "a".repeat(64),
+                    }],
                     ..Config::default()
                 })
                 .unwrap(),
             )
             .unwrap();
-            assert!(load_config_from(d.path()).is_err(), "paired_clients[0].name con {:?}", c);
+            assert!(
+                load_config_from(d.path()).is_err(),
+                "paired_clients[0].name con {:?}",
+                c
+            );
             std::fs::remove_file(d.path().join("config.json")).unwrap();
 
-            assert!(save_config_to(
-                d.path(),
-                &Config {
-                    paired_clients: vec![PairedClient { name: bad_name.clone(), fingerprint: "a".repeat(64) }],
-                    ..Config::default()
-                }
-            )
-            .is_err());
+            assert!(
+                save_config_to(
+                    d.path(),
+                    &Config {
+                        paired_clients: vec![PairedClient {
+                            name: bad_name.clone(),
+                            fingerprint: "a".repeat(64)
+                        }],
+                        ..Config::default()
+                    }
+                )
+                .is_err()
+            );
             assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         }
     }
@@ -1021,30 +1267,48 @@ mod tests {
     #[test]
     fn invalid_host_addr_rejected() {
         let d = tempfile::tempdir().unwrap();
-        let bad_addrs = vec!["", "non è un ip", "192.168.1", "192.168.1.256:9043", "192.168.1.1:", ":9043"];
+        let bad_addrs = vec![
+            "",
+            "non è un ip",
+            "192.168.1",
+            "192.168.1.256:9043",
+            "192.168.1.1:",
+            ":9043",
+        ];
 
         for addr in &bad_addrs {
             // Load: config.json con host_addr invalido → Err.
             std::fs::write(
                 d.path().join("config.json"),
-                serde_json::to_vec(&Config { host_addr: Some(addr.to_string()), ..Config::default() })
-                    .unwrap(),
+                serde_json::to_vec(&Config {
+                    host_addr: Some(addr.to_string()),
+                    ..Config::default()
+                })
+                .unwrap(),
             )
             .unwrap();
             assert!(load_config_from(d.path()).is_err(), "host_addr {:?}", addr);
             std::fs::remove_file(d.path().join("config.json")).unwrap();
 
             // Save: stesso caso → Err prima di ogni I/O, dir vuota.
-            assert!(save_config_to(
-                d.path(),
-                &Config { host_addr: Some(addr.to_string()), ..Config::default() }
-            )
-            .is_err());
+            assert!(
+                save_config_to(
+                    d.path(),
+                    &Config {
+                        host_addr: Some(addr.to_string()),
+                        ..Config::default()
+                    }
+                )
+                .is_err()
+            );
             assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0); // niente file né tmp residuo
         }
 
         // host_addr valido: accettato.
-        let ok = Config { host_addr: Some("192.168.1.11:9043".into()), ..Config::default() };
+        let ok = Config {
+            host_addr: Some("192.168.1.11:9043".into()),
+            ..Config::default()
+        };
         save_config_to(d.path(), &ok).unwrap();
         assert_eq!(load_config_from(d.path()).unwrap(), ok);
     }
@@ -1063,24 +1327,48 @@ mod tests {
                     let doubled = f.clone();
                     f.push_str(&doubled);
                 }
-                PairedClient { name: format!("c{i}"), fingerprint: f.chars().take(64).collect() }
+                PairedClient {
+                    name: format!("c{i}"),
+                    fingerprint: f.chars().take(64).collect(),
+                }
             })
             .collect();
-        let cfg_at_max = Config { paired_clients: at_max, ..Config::default() };
+        let cfg_at_max = Config {
+            paired_clients: at_max,
+            ..Config::default()
+        };
         save_config_to(d.path(), &cfg_at_max).unwrap();
-        assert_eq!(load_config_from(d.path()).unwrap().paired_clients.len(), MAX_PAIRED_CLIENTS);
+        assert_eq!(
+            load_config_from(d.path()).unwrap().paired_clients.len(),
+            MAX_PAIRED_CLIENTS
+        );
 
         // MAX+1: rifiutato a save (niente file creato) e a load.
         let over = cfg_at_max.paired_clients.clone();
         let mut over_plus_one = over;
-        over_plus_one.push(PairedClient { name: "extra".into(), fingerprint: "b".repeat(64) });
-        assert!(save_config_to(d.path(), &Config { paired_clients: over_plus_one.clone(), ..Config::default() }).is_err());
+        over_plus_one.push(PairedClient {
+            name: "extra".into(),
+            fingerprint: "b".repeat(64),
+        });
+        assert!(
+            save_config_to(
+                d.path(),
+                &Config {
+                    paired_clients: over_plus_one.clone(),
+                    ..Config::default()
+                }
+            )
+            .is_err()
+        );
 
         // Load con MAX+1 client nel file: rifiutato.
         std::fs::write(
             d.path().join("config.json"),
-            serde_json::to_vec(&Config { paired_clients: over_plus_one, ..Config::default() })
-                .unwrap(),
+            serde_json::to_vec(&Config {
+                paired_clients: over_plus_one,
+                ..Config::default()
+            })
+            .unwrap(),
         )
         .unwrap();
         assert!(load_config_from(d.path()).is_err());
@@ -1096,7 +1384,12 @@ mod tests {
         let path = d.path().join("config.json");
         let cstr = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         let ret = unsafe { libc::mkfifo(cstr.as_ptr(), 0o600) };
-        assert_eq!(ret, 0, "mkfifo fallita: {}", std::io::Error::last_os_error());
+        assert_eq!(
+            ret,
+            0,
+            "mkfifo fallita: {}",
+            std::io::Error::last_os_error()
+        );
         // Il load deve fallire rapidamente (non bloccare su lettura FIFO).
         assert!(load_config_from(d.path()).is_err());
     }
@@ -1135,7 +1428,11 @@ mod tests {
     fn non_utf8_path_no_panic() {
         let _d = tempfile::tempdir().unwrap();
         // Usiamo un path con byte non-UTF-8 (0xFF è valido in OsStr, non in str).
-        let bad_bytes: Vec<u8> = vec![0x2F, 0x74, 0x6D, 0x70, 0x2F, 0x74, 0x61, 0x73, 0x74, 0x69, 0x65, 0x72, 0x61, 0x2D, 0x77, 0x69, 0x72, 0x65, 0x6C, 0x65, 0x73, 0x73, 0x2F, 0x6E, 0x6F, 0x6E, 0x2D, 0x75, 0x74, 0x66, 0x38, 0xFF];
+        let bad_bytes: Vec<u8> = vec![
+            0x2F, 0x74, 0x6D, 0x70, 0x2F, 0x74, 0x61, 0x73, 0x74, 0x69, 0x65, 0x72, 0x61, 0x2D,
+            0x77, 0x69, 0x72, 0x65, 0x6C, 0x65, 0x73, 0x73, 0x2F, 0x6E, 0x6F, 0x6E, 0x2D, 0x75,
+            0x74, 0x66, 0x38, 0xFF,
+        ];
         // from_encoded_bytes_unchecked è unsafe: i byte devono essere una path OS valida.
         // 0xFF non è un byte NUL, quindi il path è valido per openat.
         let path = unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(bad_bytes) };
