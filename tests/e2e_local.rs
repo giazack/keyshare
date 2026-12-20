@@ -7,9 +7,11 @@ use tastiera_wireless::{
     config::PairedClient,
     crypto::{self, Identity},
     net::host::{HostEvent, run_session_server},
+    net::pairing::PairingSlot,
     protocol::{SessionMsg, read_session_frame},
 };
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 
 /// Due identità distinte accoppiate con il vero handshake SPAKE2 su duplex.
 /// Restituisce (client, host, fingerprint host, fingerprint client): helper comune
@@ -200,4 +202,127 @@ async fn disconnect_emits_event() {
         .await
         .expect("Disconnected entro 1 s");
     assert!(matches!(ev, Some(HostEvent::Disconnected { .. })));
+}
+
+// ---------------------------------------------------------------------------
+// Task 10: server di pairing
+// ---------------------------------------------------------------------------
+
+use tastiera_wireless::net::pairing::{ActiveCode, PairingEvent, new_slot, run_pairing_server};
+
+/// Avvia il server di pairing su loopback con lo slot fornito: restituisce
+/// l'indirizzo e il canale degli eventi.
+async fn spawn_pairing_server(
+    identity: Arc<Identity>,
+    slot: PairingSlot,
+) -> (std::net::SocketAddr, mpsc::Receiver<PairingEvent>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (events_tx, events_rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = run_pairing_server(listener, identity, "HOST-A".to_string(), slot, events_tx).await;
+    });
+    (addr, events_rx)
+}
+
+#[tokio::test]
+async fn pairing_happy_path_emits_paired() {
+    let root = std::env::temp_dir();
+    let host_id =
+        Arc::new(crypto::load_or_create_identity(&root.join("tw-pair-host")).expect("host id"));
+    let client_id =
+        crypto::load_or_create_identity(&root.join("tw-pair-client2")).expect("client id");
+    let slot = new_slot();
+    *slot.lock().await = Some(ActiveCode {
+        code: "042917".to_string(),
+        expires_at: std::time::Instant::now() + Duration::from_secs(120),
+        attempts: 0,
+    });
+    let (addr, mut events) = spawn_pairing_server(Arc::clone(&host_id), Arc::clone(&slot)).await;
+
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let info = crypto::pair_client(tcp, "042917", "PC-1", &client_id)
+        .await
+        .expect("pairing riuscito");
+    assert_eq!(info.name, "HOST-A");
+    assert_eq!(info.fingerprint, host_id.fingerprint());
+
+    match tokio::time::timeout(Duration::from_secs(2), events.recv()).await {
+        Ok(Some(PairingEvent::Paired(client))) => {
+            assert_eq!(client.fingerprint, client_id.fingerprint());
+        }
+        other => panic!("atteso Paired, ottenuto {other:?}"),
+    }
+    // Monouso atomico: lo slot è vuoto prima/indipendentemente dall'evento.
+    assert!(
+        slot.lock().await.is_none(),
+        "codice monouso: lo slot va svuotato"
+    );
+}
+
+#[tokio::test]
+async fn pairing_wrong_code_increments_attempts_and_invalidates_after_five() {
+    let root = std::env::temp_dir();
+    let host_id =
+        Arc::new(crypto::load_or_create_identity(&root.join("tw-pair-host2")).expect("host id"));
+    let client_id =
+        crypto::load_or_create_identity(&root.join("tw-pair-client3")).expect("client id");
+    let slot = new_slot();
+    *slot.lock().await = Some(ActiveCode {
+        code: "042917".to_string(),
+        expires_at: std::time::Instant::now() + Duration::from_secs(120),
+        attempts: 0,
+    });
+    let (addr, mut events) = spawn_pairing_server(Arc::clone(&host_id), Arc::clone(&slot)).await;
+
+    for i in 0..5u8 {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let res = crypto::pair_client(tcp, "654321", "PC-1", &client_id).await;
+        assert!(
+            res.is_err(),
+            "codice sbagliato deve fallire (tentativo {})",
+            i + 1
+        );
+        // Il server ha il lock solo durante l'accept: attendiamo che liberi.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let attempts = slot.lock().await.as_ref().map(|a| a.attempts);
+        if i + 1 < 5 {
+            assert_eq!(attempts, Some(i + 1), "tentativi crescono a {0}", i + 1);
+        }
+    }
+    // Al quinto tentativo: evento generico e slot svuotato.
+    match tokio::time::timeout(Duration::from_secs(2), events.recv()).await {
+        Ok(Some(PairingEvent::Failed { reason })) => assert_eq!(reason, "troppi tentativi"),
+        other => panic!("atteso Failed, ottenuto {other:?}"),
+    }
+    assert!(
+        slot.lock().await.is_none(),
+        "slot invalidato dopo 5 tentativi"
+    );
+}
+
+#[tokio::test]
+async fn expired_code_rejected() {
+    let root = std::env::temp_dir();
+    let host_id =
+        Arc::new(crypto::load_or_create_identity(&root.join("tw-pair-host3")).expect("host id"));
+    let client_id =
+        crypto::load_or_create_identity(&root.join("tw-pair-client4")).expect("client id");
+    let slot = new_slot();
+    *slot.lock().await = Some(ActiveCode {
+        code: "042917".to_string(),
+        expires_at: std::time::Instant::now() - Duration::from_secs(1), // già scaduto
+        attempts: 0,
+    });
+    let (addr, _events) = spawn_pairing_server(Arc::clone(&host_id), Arc::clone(&slot)).await;
+
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let res = tokio::time::timeout(
+        Duration::from_secs(2),
+        crypto::pair_client(tcp, "042917", "PC-1", &client_id),
+    )
+    .await
+    .expect("il server chiude subito, niente hang");
+    assert!(res.is_err(), "codice scaduto: il client deve fallire");
+    assert!(slot.lock().await.is_none(), "slot svuotato alla scadenza");
 }
