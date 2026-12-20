@@ -4,5 +4,13 @@ pub mod config;
 /// Identità locale, certificati e pairing SPAKE2.
 pub mod crypto;
 
+/// Discovery UDP degli host: richiesta TW1-DISCOVER, risposta JSON con il pin host.
+pub mod discovery;
+
+/// Cattura evdev degli eventi tastiera in un thread dedicato.
+pub mod capture;
+/// Enumerazione tastiere e matching con la config salvata.
+pub mod devices;
+
 /// Protocollo binario di sessione: framing, messaggi e validazione fail-closed.
 pub mod protocol;
