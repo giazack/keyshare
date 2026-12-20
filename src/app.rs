@@ -54,6 +54,7 @@ impl App {
         let status = initial_status(&config);
         let model = SetupModel {
             paired_clients: config.paired_clients.clone(),
+            configured: role.is_some(),
             ..Default::default()
         };
 
@@ -148,7 +149,13 @@ impl App {
                 self.model.message = None;
                 self.backend.send(UiCommand::PairClient { code, host_addr });
             }
-            SetupAction::Back => self.screen = Screen::Widget,
+            SetupAction::Back => {
+                self.screen = if self.role.is_none() {
+                    Screen::RoleChoice
+                } else {
+                    Screen::Widget
+                };
+            }
             SetupAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -194,7 +201,7 @@ impl eframe::App for App {
             });
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            if let Some(action) = widget::show(ui, &self.status) {
+            if let Some(action) = widget::show(ui, &self.status, self.role) {
                 self.handle_widget_action(action, &ctx);
             }
         }

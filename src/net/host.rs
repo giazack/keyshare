@@ -36,6 +36,8 @@ pub enum HostEvent {
     Connected {
         id: u64,
         name: String,
+        /// Fingerprint del certificato client (per rimuovere solo quel PC).
+        fingerprint: String,
         out: mpsc::Sender<SessionMsg>,
     },
     /// Il client chiede il focus della tastiera.
@@ -134,6 +136,7 @@ async fn handle_connection(
         .send(HostEvent::Connected {
             id,
             name,
+            fingerprint: peer_fp,
             out: out_tx.clone(),
         })
         .await

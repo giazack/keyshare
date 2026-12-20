@@ -89,11 +89,18 @@ pub async fn discover(
 /// Come [`discover`], ma conserva l'indirizzo sorgente di ogni annuncio.
 /// Serve per collegarsi all'IP reale dell'host in LAN: la risposta UDP arriva
 /// dallo stesso socket che fa da responder, quindi `from` è l'indirizzo utile.
+/// Abilita `SO_BROADCAST`: senza questo flag `sendto` a `255.255.255.255`
+/// fallisce con `PermissionDenied` su Linux e il discovery non parte.
+pub fn configure_discovery_socket(socket: &UdpSocket) -> std::io::Result<()> {
+    socket.set_broadcast(true)
+}
+
 pub async fn discover_with_addr(
     socket: UdpSocket,
     target: SocketAddr,
     timeout: Duration,
 ) -> std::io::Result<Vec<(SocketAddr, HostAnnounce)>> {
+    configure_discovery_socket(&socket)?;
     socket.send_to(MAGIC, target).await?;
     let deadline = tokio::time::Instant::now() + timeout;
     let mut out: Vec<(SocketAddr, HostAnnounce)> = Vec::new();
@@ -156,6 +163,20 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "HOST-A");
         assert!(found[0].pairing);
+    }
+
+    #[tokio::test]
+    async fn discovery_socket_enables_broadcast() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        assert!(
+            !socket.broadcast().unwrap(),
+            "default: broadcast disabilitato"
+        );
+        configure_discovery_socket(&socket).unwrap();
+        assert!(
+            socket.broadcast().unwrap(),
+            "serve SO_BROADCAST per 255.255.255.255"
+        );
     }
 
     #[tokio::test]

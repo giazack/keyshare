@@ -6,7 +6,7 @@
 
 use std::net::SocketAddr;
 
-use egui::{Align, Color32, RichText, Ui};
+use egui::{Align, RichText, Ui};
 
 use crate::backend::{HostCandidate, PAIRING_PORT, StatusSnapshot};
 use crate::config::SavedDevice;
@@ -271,12 +271,14 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
         for host in model.hosts.clone() {
             ui.horizontal(|ui| {
                 ui.colored_label(theme::TEXT, host.announce.name.clone());
-                if ui.button("Collega").clicked() {
-                    action = Some(SetupAction::PairClient {
-                        code: model.code_input.clone(),
-                        host_addr: Some(pairing_addr_for(&host)),
-                    });
-                }
+                ui.add_enabled_ui(is_valid_code(&model.code_input), |ui| {
+                    if ui.button("Collega").clicked() {
+                        action = Some(SetupAction::PairClient {
+                            code: model.code_input.clone(),
+                            host_addr: Some(pairing_addr_for(&host)),
+                        });
+                    }
+                });
             });
         }
     }
@@ -287,17 +289,24 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
     if let Some(msg) = model.message.clone() {
         ui.add_space(8.0);
         ui.colored_label(
-            if msg.contains("Nessun") {
+            if msg.contains("Nessun") || msg.contains("non riuscita") {
                 theme::DANGER
             } else {
-                Color32::TRANSPARENT
+                theme::TEXT
             },
             msg,
         );
     }
     ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
-        if ui.button("Indietro").clicked() {
-            action = Some(SetupAction::Back);
+        // Al primo avvio non c'è nessuna schermata a cui tornare: l'unica
+        // uscita è chiudere l'app, altrimenti si resta bloccati sul widget.
+        let label = if model.configured { "Indietro" } else { "Esci" };
+        if ui.button(label).clicked() {
+            action = Some(if model.configured {
+                SetupAction::Back
+            } else {
+                SetupAction::Quit
+            });
         }
     });
     action

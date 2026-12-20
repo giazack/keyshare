@@ -85,6 +85,10 @@ Servono Rust edition 2024 e le librerie grafiche di sistema (`libGL`, `libEGL`,
   dopo aver installato la regola udev, rilogga o esegui `udevadm trigger`.
 - **Il client non trova l'host:** verifica che siano nella stessa rete e che il broadcast
   UDP non sia bloccato; in alternativa usa "Opzioni avanzate" con l'IP dell'host.
+- **Il quadratino dice che scrive ma sul client non appare nulla:** `/dev/uinput` non è
+  accessibile all'utente. L'app resta in vita ma non inietta tasti (fallback `NullSink`):
+  installa la regola udev in `packaging/`, poi rilogga. Controlla con
+  `cargo test -- --ignored uinput_device_created`.
 - **Il codice non funziona:** è monouso e scade dopo 120 secondi; generane uno nuovo.
 
 ## Disinstallazione

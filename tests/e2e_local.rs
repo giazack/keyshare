@@ -86,7 +86,7 @@ async fn paired_client_connects_and_requests_focus() {
     .unwrap();
     tls.flush().await.unwrap();
 
-    let HostEvent::Connected { id, name, out } =
+    let HostEvent::Connected { id, name, out, .. } =
         tokio::time::timeout(Duration::from_secs(2), events_rx.recv())
             .await
             .expect("Connected in tempo")

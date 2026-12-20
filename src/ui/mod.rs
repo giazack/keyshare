@@ -83,6 +83,8 @@ pub struct SetupModel {
     pub busy: bool,
     /// Messaggio da mostrare.
     pub message: Option<String>,
+    /// Configurazione già completata (decide tra "Indietro" e "Esci").
+    pub configured: bool,
 }
 
 /// Codice di pairing valido: esattamente 6 cifre ASCII (mai trim/Unicode).

@@ -207,6 +207,8 @@ struct HostState {
     /// Client connessi: id -> canale di scrittura verso il client.
     sessions: HashMap<u64, mpsc::Sender<SessionMsg>>,
     session_names: HashMap<u64, String>,
+    /// id -> fingerprint del client: serve per chiudere solo il PC rimosso.
+    session_fps: HashMap<u64, String>,
     focus: HostFocus,
 }
 
@@ -328,6 +330,9 @@ async fn supervisor(
                             host = load_host_identity(&dir).await;
                         }
                         if let Some(h) = host.as_mut() {
+                            // Cambio periferica come perdita della tastiera: il client
+                            // attivo riceve Release e torna in attesa, non resta "verde".
+                            release_focus_on_keyboard_change(h);
                             h.keyboard = find_keyboard(Some(&device));
                             stop_capture(h);
                             emit(BackendEvent::Status(host_status(h)));
@@ -384,14 +389,15 @@ async fn supervisor(
                         *allowed.write().unwrap_or_else(|e| e.into_inner()) = fingerprints(&config.paired_clients);
                         save(&dir, &config);
                         if let Some(h) = host.as_mut() {
-                            // Client connesso/attivo: prima il rilascio, poi la chiusura.
-                            let ids: Vec<u64> = h.sessions.keys().copied().collect();
+                            // Solo il PC rimosso: prima Release, poi chiusura della sessione.
+                            let ids = session_ids_for_fingerprint(&h.session_fps, &fingerprint);
                             for id in ids {
                                 if let Some(tx) = h.sessions.get(&id) {
                                     let _ = tx.send(SessionMsg::Release).await;
                                 }
                                 h.sessions.remove(&id);
                                 h.session_names.remove(&id);
+                                h.session_fps.remove(&id);
                                 if h.focus.client_disconnected(id) {
                                     stop_capture(h);
                                 }
@@ -430,7 +436,13 @@ async fn supervisor(
                                     discovered_addr_for(&v, fp, PAIRING_PORT)
                                 }
                                 Ok(v) => { emit(BackendEvent::HostsFound(discovered_candidates(v))); None }
-                                Err(_) => None,
+                                Err(_) => {
+                                    emit(BackendEvent::PairingFinished {
+                                        ok: false,
+                                        message: "ricerca host non riuscita".to_string(),
+                                    });
+                                    None
+                                }
                             },
                         };
                         if let Some(target) = target {
@@ -572,6 +584,24 @@ fn stop_capture(h: &mut HostState) {
     h.capture = None; // il Drop del handle ferma il thread di cattura
 }
 
+/// Id delle sessioni appartenenti al fingerprint indicato (per rimozione mirata).
+fn session_ids_for_fingerprint(map: &HashMap<u64, String>, fp: &str) -> Vec<u64> {
+    map.iter()
+        .filter(|(_, f)| f.as_str() == fp)
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Cambio tastiera con un client attivo: rilascia i tasti e torna locale.
+fn release_focus_on_keyboard_change(h: &mut HostState) -> Option<u64> {
+    let prev = h.focus.set_local()?;
+    if let Some(tx) = h.sessions.get(&prev) {
+        let _ = tx.try_send(SessionMsg::Release);
+    }
+    stop_capture(h);
+    Some(prev)
+}
+
 async fn load_host_identity(dir: &Path) -> Option<HostState> {
     let d = dir.to_path_buf();
     match tokio::task::spawn_blocking(move || crypto::load_or_create_identity(&d)).await {
@@ -581,6 +611,7 @@ async fn load_host_identity(dir: &Path) -> Option<HostState> {
             capture: None,
             sessions: HashMap::new(),
             session_names: HashMap::new(),
+            session_fps: HashMap::new(),
             focus: HostFocus::default(),
         }),
         Ok(Err(e)) => {
@@ -628,9 +659,15 @@ fn handle_host_event(
     emit: &dyn Fn(BackendEvent),
 ) {
     match ev {
-        HostEvent::Connected { id, name, out } => {
+        HostEvent::Connected {
+            id,
+            name,
+            fingerprint,
+            out,
+        } => {
             h.sessions.insert(id, out);
             h.session_names.insert(id, name);
+            h.session_fps.insert(id, fingerprint);
         }
         HostEvent::FocusRequest { id } => {
             if h.keyboard.is_none() {
@@ -674,6 +711,7 @@ fn handle_host_event(
         HostEvent::Disconnected { id } => {
             h.sessions.remove(&id);
             h.session_names.remove(&id);
+            h.session_fps.remove(&id);
             if h.focus.client_disconnected(id) {
                 stop_capture(h);
             }
@@ -820,7 +858,9 @@ async fn do_pair_client(
         .map_err(|e| e.to_string())?;
     config.role = Some(Role::Client);
     config.host_fingerprint = Some(info.fingerprint.clone());
-    config.host_addr = Some(target.to_string());
+    // `target` è la porta di PAIRING: la sessione TLS usa una porta diversa.
+    // Salvare la porta sbagliata farebbe fallire ogni riconnessione per sempre.
+    config.host_addr = Some(SocketAddr::new(target.ip(), SESSION_PORT).to_string());
     config.host_name = Some(info.name.clone());
     save(dir, config);
     Ok(())
@@ -916,6 +956,11 @@ fn spawn_client(
                 }))
                 .await;
 
+            // Keepalive: l'host chiude la sessione dopo 15 s senza dati.
+            // Il primo tick di `interval` è immediato: consumarlo qui.
+            let mut keepalive = tokio::time::interval(Duration::from_secs(5));
+            keepalive.tick().await;
+
             loop {
                 tokio::select! {
                     msg = conn.recv() => {
@@ -938,6 +983,11 @@ fn spawn_client(
                                 let _ = conn.send(&SessionMsg::Pong).await;
                             }
                             Ok(_) | Err(_) => break, // chiusura o messaggio inatteso
+                        }
+                    }
+                    _ = keepalive.tick() => {
+                        if conn.send(&SessionMsg::Ping).await.is_err() {
+                            break;
                         }
                     }
                     cmd = cmd_rx.recv() => {
@@ -973,7 +1023,16 @@ fn next_backoff(backoff: &mut usize) -> Duration {
 
 /// Indirizzo dell'host: `host_addr` se configurato, altrimenti discovery per pin.
 async fn resolve_host_addr(config: &Config) -> Option<SocketAddr> {
-    if let Some(addr) = config.host_addr.as_deref().and_then(|a| a.parse().ok()) {
+    if let Some(addr) = config
+        .host_addr
+        .as_deref()
+        .and_then(|a| a.parse::<SocketAddr>().ok())
+    {
+        // Config vecchie (o indirizzo inserito a mano) possono contenere la porta
+        // di pairing: la sessione TLS è sempre su SESSION_PORT.
+        if addr.port() == PAIRING_PORT {
+            return Some(SocketAddr::new(addr.ip(), SESSION_PORT));
+        }
         return Some(addr);
     }
     let fp = config.host_fingerprint.as_deref()?;
@@ -1173,7 +1232,11 @@ mod tests {
         assert!(ok, "atteso PairingFinished ok dopo l'accoppiamento client");
         let cfg = load_config_from(dir.path()).expect("config salvata");
         assert_eq!(cfg.role, Some(Role::Client));
-        assert_eq!(cfg.host_addr, Some(addr.to_string()));
+        assert_eq!(
+            cfg.host_addr,
+            Some(SocketAddr::new(addr.ip(), SESSION_PORT).to_string()),
+            "l'indirizzo salvato è quello della sessione, non del pairing"
+        );
     }
 
     #[tokio::test]
@@ -1193,5 +1256,91 @@ mod tests {
         })
         .await;
         assert!(ev.is_some(), "atteso ClientConnecting (nessun panic)");
+    }
+
+    #[tokio::test]
+    async fn resolve_host_addr_rewrites_pairing_port() {
+        let cfg = Config {
+            host_addr: Some(format!("127.0.0.1:{PAIRING_PORT}")),
+            ..Default::default()
+        };
+        let addr = resolve_host_addr(&cfg).await.expect("indirizzo risolto");
+        assert_eq!(
+            addr.port(),
+            SESSION_PORT,
+            "la sessione NON usa la porta pairing"
+        );
+    }
+
+    #[test]
+    fn session_ids_for_fingerprint_selects_only_that_client() {
+        let mut map = HashMap::new();
+        map.insert(1u64, "fp-A".to_string());
+        map.insert(2u64, "fp-B".to_string());
+        assert_eq!(session_ids_for_fingerprint(&map, "fp-A"), vec![1]);
+        assert!(session_ids_for_fingerprint(&map, "fp-C").is_empty());
+    }
+
+    #[tokio::test]
+    async fn keyboard_change_releases_active_client() {
+        let dir = tempdir().unwrap();
+        let mut h = load_host_identity(dir.path()).await.expect("identità host");
+        let (tx, mut rx) = mpsc::channel::<SessionMsg>(4);
+        h.sessions.insert(7, tx);
+        h.focus.request_focus(7);
+
+        let released = release_focus_on_keyboard_change(&mut h);
+        assert_eq!(released, Some(7));
+        assert!(h.focus.active().is_none());
+        assert!(matches!(rx.try_recv(), Ok(SessionMsg::Release)));
+    }
+
+    #[tokio::test]
+    async fn client_sends_keepalive_ping() {
+        use crate::protocol::read_session_frame;
+
+        let host_dir = tempdir().unwrap();
+        let client_dir = tempdir().unwrap();
+        let host_id = Arc::new(crypto::load_or_create_identity(host_dir.path()).unwrap());
+        let client_id = crypto::load_or_create_identity(client_dir.path()).unwrap();
+        let allowed = Arc::new(RwLock::new(vec![client_id.fingerprint()]));
+        let tls = crypto::server_tls_config_with_shared(&host_id, allowed).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ping_tx, mut ping_rx) = mpsc::channel::<()>(1);
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut tls) = acceptor.accept(stream).await else {
+                return;
+            };
+            loop {
+                match read_session_frame(&mut tls).await {
+                    Ok(SessionMsg::Ping) => {
+                        let _ = ping_tx.send(()).await;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = Config {
+            role: Some(Role::Client),
+            host_fingerprint: Some(host_id.fingerprint()),
+            host_addr: Some(addr.to_string()),
+            host_name: Some("HOST".into()),
+            ..Default::default()
+        };
+        save_config_to(client_dir.path(), &cfg).unwrap();
+        let _backend = backend_in(client_dir.path());
+
+        let got = tokio::time::timeout(Duration::from_secs(8), ping_rx.recv()).await;
+        assert!(
+            got.is_ok() && got.unwrap().is_some(),
+            "atteso Ping di keepalive entro 8 s"
+        );
     }
 }

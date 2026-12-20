@@ -8,7 +8,13 @@
 use egui::{Color32, Id, Rect, RichText, Sense, StrokeKind, Vec2, ViewportCommand};
 
 use crate::backend::StatusSnapshot;
+use crate::config::Role;
 use crate::ui::{status_tooltip, status_widget_color, theme};
+
+/// Le voci di gestione PC/tastiera valgono solo per l'host.
+pub fn host_only_menu(role: Option<Role>) -> bool {
+    matches!(role, Some(Role::Host))
+}
 
 /// Azioni del quadratino.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +34,11 @@ pub enum WidgetAction {
 const SIZE: [f32; 2] = [56.0, 56.0];
 
 /// Disegna il quadratino nel viewport principale e restituisce l'azione scelta.
-pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> {
+pub fn show(
+    ui: &mut egui::Ui,
+    status: &StatusSnapshot,
+    role: Option<Role>,
+) -> Option<WidgetAction> {
     let mut action = None;
     let menu_id = Id::new("tw_widget_menu");
     // eframe 0.35: il contesto arriva dall'Ui, i pannelli si mostrano dentro l'Ui.
@@ -88,16 +98,18 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
                         ui.colored_label(theme::TEXT, RichText::new("Tastiera Wireless").strong());
-                        if ui.button("Accoppia nuovo PC").clicked() {
-                            picked = Some(WidgetAction::PairNew);
+                        if host_only_menu(role) {
+                            if ui.button("Accoppia nuovo PC").clicked() {
+                                picked = Some(WidgetAction::PairNew);
+                            }
+                            if ui.button("PC accoppiati").clicked() {
+                                picked = Some(WidgetAction::Manage);
+                            }
+                            if ui.button("Cambia tastiera").clicked() {
+                                picked = Some(WidgetAction::ChangeKeyboard);
+                            }
+                            ui.separator();
                         }
-                        if ui.button("PC accoppiati").clicked() {
-                            picked = Some(WidgetAction::Manage);
-                        }
-                        if ui.button("Cambia tastiera").clicked() {
-                            picked = Some(WidgetAction::ChangeKeyboard);
-                        }
-                        ui.separator();
                         if ui.button("Esci").clicked() {
                             picked = Some(WidgetAction::Quit);
                         }
@@ -108,4 +120,17 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
         action = picked.or(if close { action } else { None });
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Role;
+
+    #[test]
+    fn host_only_menu_respects_role() {
+        assert!(host_only_menu(Some(Role::Host)));
+        assert!(!host_only_menu(Some(Role::Client)));
+        assert!(!host_only_menu(None));
+    }
 }
