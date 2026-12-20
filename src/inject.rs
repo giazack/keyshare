@@ -93,7 +93,7 @@ mod tests {
             for &code in pressed {
                 self.key(code, 0)?;
             }
-            self.key(0, 0); // SYN_REPORT simulato: evento di sincronizzazione
+            let _ = self.key(0, 0); // SYN_REPORT simulato: evento di sincronizzazione
             Ok(())
         }
     }
