@@ -5,7 +5,8 @@ set -euo pipefail
 REPO="${TW_REPO:-gianni/tastiera-wireless}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 RULE="/etc/udev/rules.d/60-tastiera-wireless.rules"
-AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/tastiera-wireless.desktop"
+SERVICE="$HOME/.config/systemd/user/tastiera-wireless.service"
+OLD_AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/tastiera-wireless.desktop"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tastiera-wireless"
 
 DRY_RUN=false
@@ -16,8 +17,8 @@ usage() {
     cat <<'EOF'
 Uso: install.sh [opzioni]
 
-  (nessuna opzione)  installa il binario, la regola udev e l'autostart
-  --uninstall        rimuove binario, regola udev e autostart (tiene la config)
+  (nessuna opzione)  installa binario, regola udev e servizio systemd utente (avvio automatico)
+  --uninstall        rimuove binario, regola udev e servizio (tiene la config)
   --purge            con --uninstall, rimuove anche la configurazione
   --dry-run          stampa le azioni senza eseguirle
   -h, --help         mostra questo aiuto
@@ -80,7 +81,10 @@ if $UNINSTALL; then
     act sudo rm -f "$RULE"
     act sudo udevadm control --reload-rules
     act sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
-    act rm -f "$AUTOSTART"
+    act systemctl --user disable --now tastiera-wireless.service
+    act rm -f "$SERVICE"
+    act rm -f "$OLD_AUTOSTART"
+    act systemctl --user daemon-reload
     if $PURGE; then
         act rm -rf "$CONFIG_DIR"
     else
@@ -93,7 +97,7 @@ fi
 note "Installazione di Tastiera Wireless per $TARGET da github.com/$REPO"
 note "  binario:   $BIN_DIR/tastiera-wireless"
 note "	regola:    $RULE"
-note "  autostart: $AUTOSTART"
+note "  servizio:  $SERVICE (avvio automatico alla sessione grafica)"
 
 if $DRY_RUN; then
     note "Scarica https://github.com/$REPO/releases/latest/download/$TARBALL"
@@ -101,7 +105,7 @@ if $DRY_RUN; then
     note "Verifica sha256sum -c della riga $TARBALL"
     note "Estrae il binario e lo installa con install -m 755"
     note "Installa la regola udev con sudo, poi udevadm control --reload-rules && udevadm trigger"
-    note "Crea $AUTOSTART con Exec=$BIN_DIR/tastiera-wireless --autostart"
+    note "Crea $SERVICE e lo abilita con systemctl --user enable --now"
     check_deps
     note "Dry-run completato: nessuna modifica effettuata."
     exit 0
@@ -124,17 +128,27 @@ act sudo install -m 644 "$TMP/tastiera-wireless.rules" "$RULE"
 act sudo udevadm control --reload-rules
 act sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
 
-act mkdir -p "$(dirname "$AUTOSTART")"
-cat > "$TMP/tastiera-wireless.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Tastiera Wireless
-Comment=Condividi la tastiera con gli altri PC della rete locale
-Exec=$BIN_DIR/tastiera-wireless --autostart
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
+act mkdir -p "$(dirname "$SERVICE")"
+cat > "$TMP/tastiera-wireless.service" <<EOF
+[Unit]
+Description=Tastiera Wireless - condivisione tastiera in rete locale
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=$BIN_DIR/tastiera-wireless --autostart
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
 EOF
-act install -m 644 "$TMP/tastiera-wireless.desktop" "$AUTOSTART"
+act install -m 644 "$TMP/tastiera-wireless.service" "$SERVICE"
+# Evita due istanze: chiunque abbia una versione precedente con il file autostart.
+act rm -f "$OLD_AUTOSTART"
+act systemctl --user daemon-reload
+act systemctl --user enable --now tastiera-wireless.service
 
 check_deps
-note "Installazione completata: avvia 'tastiera-wireless' dal menu o rilogga per l'avvio automatico."
+note "Installazione completata: l'app si avvia da sola alla sessione grafica. Avvia 'tastiera-wireless' dal menu per usarla subito."

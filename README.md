@@ -34,13 +34,18 @@ curl -fsSL https://raw.githubusercontent.com/gianni/tastiera-wireless/main/insta
 > Puoi usare `TW_REPO=owner/repo` per installare da un fork: la fiducia è di chi lo ospita.
 
 Lo script installa il binario in `~/.local/bin`, la regola udev per l'accesso a
-`/dev/input` e `/dev/uinput`, e l'avvio automatico. La regola `TAG+="uaccess"` dà accesso
+`/dev/input` e `/dev/uinput`, e un **servizio systemd utente** (`tastiera-wireless.service`)
+abilitato su `graphical-session.target`: l'app parte da sola all'avvio della sessione
+grafica, senza doverla lanciare a mano. La regola `TAG+="uaccess"` dà accesso
 solo agli utenti con una sessione locale attiva (non a un UID fissato): è il comportamento
-standard delle distro e basta rimuovere la regola per revocarlo. Dopo l'installazione,
-avvia `tastiera-wireless` dal menu o rilogga per l'avvio automatico.
+standard delle distro e basta rimuovere la regola per revocarlo.
+
+L'accoppiamento è salvato in `~/.config/tastiera-wireless`: dopo un riavvio i PC
+accoppiati si ritrovano e si riconnettono da soli, senza reinserire il codice. Se
+l'indirizzo IP dell'host cambia (DHCP), il client ricade automaticamente sul discovery.
 
 Opzioni: `./install.sh --dry-run` mostra le azioni senza eseguirle;
-`./install.sh --uninstall` rimuove binario, regola e autostart;
+`./install.sh --uninstall` rimuove binario, regola e servizio;
 `--uninstall --purge` rimuove anche `~/.config/tastiera-wireless`.
 
 ## Primo avvio

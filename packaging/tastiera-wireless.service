@@ -1,0 +1,13 @@
+[Unit]
+Description=Tastiera Wireless — condivisione tastiera in rete locale
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tastiera-wireless --autostart
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

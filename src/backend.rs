@@ -869,7 +869,7 @@ async fn do_pair_client(
 /// Task client: connessione con backoff, iniezione tasti e stati verso la UI.
 fn spawn_client(
     dir: PathBuf,
-    config: Config,
+    mut config: Config,
     ev_tx: mpsc::Sender<ClientEvent>,
     mut cmd_rx: mpsc::Receiver<ClientCmd>,
 ) -> tokio::task::JoinHandle<()> {
@@ -942,6 +942,9 @@ fn spawn_client(
             {
                 Ok(c) => c,
                 Err(_) => {
+                    // L'IP salvato può essere cambiato (DHCP) dopo un riavvio:
+                    // al prossimo giro prova il discovery filtrato per pin.
+                    config.host_addr = None;
                     let _ = ev_tx
                         .send(ClientEvent::Status(StatusSnapshot::ClientConnecting))
                         .await;
