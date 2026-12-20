@@ -39,8 +39,8 @@ pub struct App {
     code_deadline: Option<Instant>,
     /// Ruolo salvato, usato per decidere dove tornare dopo il wizard.
     role: Option<Role>,
-    /// Ultima visibilità inviata al viewport: evita di nascondere/mostrare a ogni frame.
-    widget_visible: bool,
+    /// Posizione iniziale già impostata (una sola volta, per non bloccare il drag).
+    positioned: bool,
 }
 
 impl App {
@@ -72,7 +72,7 @@ impl App {
             status,
             code_deadline: None,
             role,
-            widget_visible: true,
+            positioned: false,
         }
     }
 
@@ -164,44 +164,60 @@ impl App {
                     Screen::Widget
                 };
             }
-            SetupAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            SetupAction::Quit => {
+                // Chiudere solo il viewport corrente lascerebbe il quadratino
+                // (viewport root) aperto: l'app non uscirebbe. Chiudere il root
+                // termina eframe, che chiude anche le altre finestre.
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
         }
     }
 
     /// Traduce un clic sul quadratino.
-    fn handle_widget_action(&mut self, action: WidgetAction, ctx: &egui::Context) {
+    fn handle_widget_action(&mut self, action: WidgetAction, _ctx: &egui::Context) {
         match action {
             WidgetAction::Click => self.backend.send(UiCommand::ClickWidget),
-            WidgetAction::PairNew => {
-                self.screen = Screen::HostPairing;
-                self.backend.send(UiCommand::PairNewClient);
-            }
-            WidgetAction::Manage => self.screen = Screen::HostManage,
-            WidgetAction::ChangeKeyboard => {
+            WidgetAction::Configure => {
+                // Tasto destro: apri il wizard iniziale, dove si sceglie se
+                // questo PC condivide la tastiera oppure la riceve.
                 self.model.keyboards = list_keyboards();
-                self.screen = Screen::KeyboardChoice;
+                self.screen = Screen::RoleChoice;
             }
-            WidgetAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.positioned {
+            return;
+        }
+        // Piazza il quadratino in alto a destra del monitor, una sola volta.
+        let pos = frame.winit_window().and_then(|window| {
+            window.current_monitor().map(|monitor| {
+                let size = monitor.size();
+                let scale = monitor.scale_factor();
+                let width = 64.0_f64 / scale;
+                egui::pos2((size.width as f64 / scale - width - 8.0) as f32, 8.0)
+            })
+        });
+        if let Some(pos) = pos {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            self.positioned = true;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_events();
         self.tick_countdown();
         ctx.request_repaint_after(Duration::from_millis(200));
 
-        // Invia il comando SOLO al cambio di stato: farlo ogni frame fa
-        // riaprire/chiudere la finestra a ogni repaint (effetto "vibrante").
-        let want_visible = widget_visible_for(&self.screen);
-        if want_visible != self.widget_visible {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(want_visible));
-            self.widget_visible = want_visible;
-        }
+        // NON nascondere mai il viewport root: se nascosto, eframe smette di
+        // chiamare `ui` e il viewport del wizard non verrebbe più creato.
+        let show_widget = widget_visible_for(&self.screen);
 
-        if !want_visible {
+        if !show_widget {
             let id = egui::ViewportId::from_hash_of("tastiera-wireless-setup");
             let builder = egui::ViewportBuilder::default()
                 .with_title("Tastiera Wireless")
@@ -217,7 +233,7 @@ impl eframe::App for App {
                     }
                 });
             });
-        } else if let Some(action) = widget::show(ui, &self.status, self.role) {
+        } else if show_widget && let Some(action) = widget::show(ui, &self.status) {
             self.handle_widget_action(action, &ctx);
         }
     }
