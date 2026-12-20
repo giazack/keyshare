@@ -267,6 +267,7 @@ async fn supervisor(
     let (client_ev_tx, mut client_ev_rx) = mpsc::channel::<ClientEvent>(16);
     let (mut client_cmd_tx, client_cmd_rx) = mpsc::channel::<ClientCmd>(4);
     let mut client_running = false;
+    let mut client_handle: Option<tokio::task::JoinHandle<()>> = None;
     // I server di sessione/pairing/discovery si avviano una sola volta:
     // `StartHost` può arrivare più volte (cambio tastiera) senza ri-bindare le porte.
     let mut servers_started = false;
@@ -305,12 +306,12 @@ async fn supervisor(
     }
     if config.role == Some(Role::Client) {
         client_running = true;
-        spawn_client(
+        client_handle = Some(spawn_client(
             dir.clone(),
             config.clone(),
             client_ev_tx.clone(),
             client_cmd_rx,
-        );
+        ));
     }
 
     loop {
@@ -400,14 +401,20 @@ async fn supervisor(
                         emit(BackendEvent::PairedClients(config.paired_clients.clone()));
                     }
                     Some(UiCommand::StartClient) => {
-                        if !client_running {
-                            client_running = true;
-                            // Ricrea SENDER e receiver insieme: sostituire solo il receiver
-                            // lascerebbe `client_cmd_tx` collegato a un canale senza lettore.
-                            let (tx, rx) = mpsc::channel::<ClientCmd>(4);
-                            client_cmd_tx = tx;
-                            spawn_client(dir.clone(), config.clone(), client_ev_tx.clone(), rx);
+                        // Ricrea SENDER e receiver insieme e interrompe il vecchio task:
+                        // sostituire solo il receiver lascerebbe il sender senza lettore.
+                        if let Some(h) = client_handle.take() {
+                            h.abort();
                         }
+                        let (tx, rx) = mpsc::channel::<ClientCmd>(4);
+                        client_cmd_tx = tx;
+                        client_handle = Some(spawn_client(
+                            dir.clone(),
+                            config.clone(),
+                            client_ev_tx.clone(),
+                            rx,
+                        ));
+                        client_running = true;
                         emit(BackendEvent::Status(StatusSnapshot::ClientConnecting));
                     }
                     Some(UiCommand::PairClient { code, host_addr }) => {
@@ -426,10 +433,35 @@ async fn supervisor(
                                 Err(_) => None,
                             },
                         };
-                        if let Some(target) = target
-                            && let Err(message) = do_pair_client(&dir, &mut config, target, &code).await
-                        {
-                            emit(BackendEvent::PairingFinished { ok: false, message });
+                        if let Some(target) = target {
+                            match do_pair_client(&dir, &mut config, target, &code).await {
+                                Ok(()) => {
+                                    // Il client è configurato solo ora: avvia il loop di
+                                    // connessione (quello Partito all'avvio era uscito
+                                    // perché non aveva ancora il pin dell'host).
+                                    if let Some(h) = client_handle.take() {
+                                        h.abort();
+                                    }
+                                    let (tx, rx) = mpsc::channel::<ClientCmd>(4);
+                                    client_cmd_tx = tx;
+                                    client_handle = Some(spawn_client(
+                                        dir.clone(),
+                                        config.clone(),
+                                        client_ev_tx.clone(),
+                                        rx,
+                                    ));
+                                    client_running = true;
+                                    emit(BackendEvent::PairingFinished {
+                                        ok: true,
+                                        message: "PC accoppiato".to_string(),
+                                    });
+                                    emit(BackendEvent::Status(StatusSnapshot::ClientConnecting));
+                                }
+                                Err(message) => emit(BackendEvent::PairingFinished {
+                                    ok: false,
+                                    message,
+                                }),
+                            }
                         }
                     }
                     Some(UiCommand::ClickWidget) => {
@@ -800,7 +832,7 @@ fn spawn_client(
     config: Config,
     ev_tx: mpsc::Sender<ClientEvent>,
     mut cmd_rx: mpsc::Receiver<ClientCmd>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut sink = new_sink();
         let mut pressed = PressedKeys::default();
@@ -930,7 +962,7 @@ fn spawn_client(
                 .await;
             tokio::time::sleep(next_backoff(&mut backoff)).await;
         }
-    });
+    })
 }
 
 fn next_backoff(backoff: &mut usize) -> Duration {
@@ -1099,6 +1131,49 @@ mod tests {
             }
             other => panic!("atteso PairingCode, ottenuto {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn client_pairing_success_emits_finished_and_saves_config() {
+        let dir = tempdir().unwrap();
+        let identity = Arc::new(crypto::load_or_create_identity(dir.path()).unwrap());
+        let code = "123456".to_string();
+        let slot: PairingSlot = Arc::new(tokio::sync::Mutex::new(Some(ActiveCode {
+            code: code.clone(),
+            expires_at: Instant::now() + Duration::from_secs(120),
+            attempts: 0,
+        })));
+        let (pair_ev_tx, _pair_ev_rx) = mpsc::channel::<PairingEvent>(4);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let id = Arc::clone(&identity);
+        tokio::spawn(async move {
+            let _ = run_pairing_server(listener, id, "HOST".into(), slot, pair_ev_tx).await;
+        });
+
+        let backend = backend_in(dir.path());
+        backend.send(UiCommand::PairClient {
+            code,
+            host_addr: Some(addr.to_string()),
+        });
+
+        let mut ok = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            if backend
+                .poll_events()
+                .into_iter()
+                .any(|e| matches!(e, BackendEvent::PairingFinished { ok: true, .. }))
+            {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ok, "atteso PairingFinished ok dopo l'accoppiamento client");
+        let cfg = load_config_from(dir.path()).expect("config salvata");
+        assert_eq!(cfg.role, Some(Role::Client));
+        assert_eq!(cfg.host_addr, Some(addr.to_string()));
     }
 
     #[tokio::test]
