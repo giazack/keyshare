@@ -69,9 +69,14 @@ fn role_choice(ui: &mut Ui) -> Option<SetupAction> {
         action = Some(SetupAction::ChooseClient);
     }
     ui.add_space(16.0);
-    if ui.button("Esci").clicked() {
-        return Some(SetupAction::Quit);
-    }
+    ui.horizontal(|ui| {
+        if ui.button("Chiudi").clicked() {
+            action = Some(SetupAction::Quit);
+        }
+        if ui.button("Esci app").clicked() {
+            action = Some(SetupAction::QuitApp);
+        }
+    });
     action
 }
 
@@ -298,14 +303,18 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
         );
     }
     ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
-        // Al primo avvio non c'è nessuna schermata a cui tornare: l'unica
-        // uscita è chiudere l'app, altrimenti si resta bloccati sul widget.
-        let label = if model.configured { "Indietro" } else { "Esci" };
+        // Al primo avvio non c'è una schermata a cui tornare: l'unica uscita
+        // è terminare l'app. Se è già configurato, torna al quadratino.
+        let label = if model.configured {
+            "Indietro"
+        } else {
+            "Esci app"
+        };
         if ui.button(label).clicked() {
             action = Some(if model.configured {
                 SetupAction::Back
             } else {
-                SetupAction::Quit
+                SetupAction::QuitApp
             });
         }
     });

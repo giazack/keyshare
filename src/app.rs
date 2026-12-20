@@ -165,9 +165,12 @@ impl App {
                 };
             }
             SetupAction::Quit => {
-                // Chiudere solo il viewport corrente lascerebbe il quadratino
-                // (viewport root) aperto: l'app non uscirebbe. Chiudere il root
-                // termina eframe, che chiude anche le altre finestre.
+                // Chiude solo la finestra di configurazione corrente:
+                // il quadratino (viewport root) resta sul desktop.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            SetupAction::QuitApp => {
+                // Chiudere il viewport root termina eframe e tutte le finestre.
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
         }

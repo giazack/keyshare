@@ -54,8 +54,10 @@ pub enum SetupAction {
     },
     /// Torna indietro.
     Back,
-    /// Esci dall'app.
+    /// Chiude solo la finestra di configurazione (torna al quadratino).
     Quit,
+    /// Termina tutta l'app (chiude anche il quadratino).
+    QuitApp,
 }
 
 /// Modello del wizard: stato che la UI leggiuca e aggiorna dagli eventi backend.
