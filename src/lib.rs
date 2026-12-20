@@ -12,5 +12,13 @@ pub mod capture;
 /// Enumerazione tastiere e matching con la config salvata.
 pub mod devices;
 
+/// Iniezione eventi tastiera su uinput virtuale.
+pub mod inject;
+/// Stato tasti premuti e macchina a stati del focus host.
+pub mod state;
+
+/// Rete: server di sessione, pairing e client TLS.
+pub mod net;
+
 /// Protocollo binario di sessione: framing, messaggi e validazione fail-closed.
 pub mod protocol;
