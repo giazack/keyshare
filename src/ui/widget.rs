@@ -55,7 +55,9 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
                 Color32::from_white_alpha(220),
             );
 
-            if response.dragged() {
+            if response.drag_started() {
+                // Una sola volta: inviarlo a ogni frame riavvia la cattura del
+                // puntatore e il quadratino non si stacca più dal mouse.
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
             if response.clicked() {

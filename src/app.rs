@@ -220,7 +220,7 @@ impl eframe::App for App {
         if !show_widget {
             let id = egui::ViewportId::from_hash_of("tastiera-wireless-setup");
             let builder = egui::ViewportBuilder::default()
-                .with_title("Tastiera Wireless")
+                .with_title("Configurazione Tastiera Wireless")
                 .with_inner_size([520.0, 640.0])
                 .with_resizable(false);
             let this = &mut *self;
