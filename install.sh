@@ -42,6 +42,12 @@ if ! [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
     exit 2
 fi
 
+# I percorsi usati per installare/rimuovere devono essere assoluti.
+case "$BIN_DIR|$CONFIG_DIR" in
+    /*\|/*) ;;
+    *) echo "BIN_DIR e CONFIG_DIR devono essere percorsi assoluti (BIN_DIR=$BIN_DIR, CONFIG_DIR=$CONFIG_DIR)" >&2; exit 2 ;;
+esac
+
 # Esegue un comando, o lo stampa soltanto in --dry-run.
 act() {
     if $DRY_RUN; then
@@ -114,10 +120,11 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 BASE="https://github.com/$REPO/releases/latest/download"
-curl -fsSL -o "$TMP/$TARBALL" "$BASE/$TARBALL"
-curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
+curl --proto '=https' --fail --silent --show-error --location -o "$TMP/$TARBALL" "$BASE/$TARBALL"
+curl --proto '=https' --fail --silent --show-error --location -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
 (cd "$TMP" && grep -F "  $TARBALL" SHA256SUMS | sha256sum -c -)
-tar -xzf "$TMP/$TARBALL" -C "$TMP"
+# Il tarball contiene solo il binario: estrazione senza privilegi/owner remoti.
+tar --no-same-owner -xzf "$TMP/$TARBALL" -C "$TMP" tastiera-wireless
 
 act mkdir -p "$BIN_DIR"
 act install -m 755 "$TMP/tastiera-wireless" "$BIN_DIR/tastiera-wireless"
@@ -129,6 +136,7 @@ act sudo udevadm control --reload-rules
 act sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
 
 act mkdir -p "$(dirname "$SERVICE")"
+EXEC_PATH="${BIN_DIR//%/%%}/tastiera-wireless"
 cat > "$TMP/tastiera-wireless.service" <<EOF
 [Unit]
 Description=Tastiera Wireless - condivisione tastiera in rete locale
@@ -137,7 +145,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_DIR/tastiera-wireless --autostart
+ExecStart="$EXEC_PATH" --autostart
 Restart=on-failure
 RestartSec=3
 

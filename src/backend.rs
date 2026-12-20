@@ -204,11 +204,15 @@ struct HostState {
     identity: Arc<Identity>,
     keyboard: Option<KeyboardInfo>,
     capture: Option<CaptureHandle>,
+    /// Task che inoltra i tasti catturati al client attivo (abortito con la cattura).
+    forward: Option<tokio::task::JoinHandle<()>>,
     /// Client connessi: id -> canale di scrittura verso il client.
     sessions: HashMap<u64, mpsc::Sender<SessionMsg>>,
     session_names: HashMap<u64, String>,
     /// id -> fingerprint del client: serve per chiudere solo il PC rimosso.
     session_fps: HashMap<u64, String>,
+    /// id -> revoca della sessione TLS attiva (chiusa alla rimozione del client).
+    session_cancel: HashMap<u64, Arc<tokio::sync::Notify>>,
     focus: HostFocus,
 }
 
@@ -389,18 +393,27 @@ async fn supervisor(
                         *allowed.write().unwrap_or_else(|e| e.into_inner()) = fingerprints(&config.paired_clients);
                         save(&dir, &config);
                         if let Some(h) = host.as_mut() {
-                            // Solo il PC rimosso: prima Release, poi chiusura della sessione.
+                            // Solo il PC rimosso: ferma la cattura, Release, poi chiusura
+                            // della sessione TLS attiva (revoca effettiva).
                             let ids = session_ids_for_fingerprint(&h.session_fps, &fingerprint);
                             for id in ids {
+                                if h.focus.active() == Some(id) {
+                                    stop_capture(h);
+                                }
                                 if let Some(tx) = h.sessions.get(&id) {
-                                    let _ = tx.send(SessionMsg::Release).await;
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        tx.send(SessionMsg::Release),
+                                    )
+                                    .await;
+                                }
+                                if let Some(cancel) = h.session_cancel.remove(&id) {
+                                    cancel.notify_one();
                                 }
                                 h.sessions.remove(&id);
                                 h.session_names.remove(&id);
                                 h.session_fps.remove(&id);
-                                if h.focus.client_disconnected(id) {
-                                    stop_capture(h);
-                                }
+                                h.focus.client_disconnected(id);
                             }
                             emit(BackendEvent::Status(host_status(h)));
                         }
@@ -425,7 +438,16 @@ async fn supervisor(
                     }
                     Some(UiCommand::PairClient { code, host_addr }) => {
                         let target: Option<SocketAddr> = match host_addr {
-                            Some(a) => a.parse().ok(),
+                            Some(a) => match a.parse::<SocketAddr>() {
+                                Ok(addr) => Some(addr),
+                                Err(_) => {
+                                    emit(BackendEvent::PairingFinished {
+                                        ok: false,
+                                        message: "indirizzo host non valido".to_string(),
+                                    });
+                                    None
+                                }
+                            },
                             None => match find_pairing_host().await {
                                 Ok(v) if v.is_empty() => {
                                     emit(BackendEvent::PairingFinished { ok: false, message: "Nessun host in attesa".to_string() });
@@ -479,10 +501,16 @@ async fn supervisor(
                     Some(UiCommand::ClickWidget) => {
                         if let Some(h) = host.as_mut() {
                             if let Some(prev) = h.focus.set_local() {
-                                if let Some(tx) = h.sessions.get(&prev) {
-                                    let _ = tx.send(SessionMsg::Release).await;
-                                }
+                                // Prima ferma cattura/forwarder: nessun Key in coda
+                                // può essere inviato dopo il Release.
                                 stop_capture(h);
+                                if let Some(tx) = h.sessions.get(&prev) {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        tx.send(SessionMsg::Release),
+                                    )
+                                    .await;
+                                }
                             }
                             emit(BackendEvent::Status(host_status(h)));
                         } else if client_running {
@@ -581,6 +609,12 @@ fn host_status(h: &HostState) -> StatusSnapshot {
 }
 
 fn stop_capture(h: &mut HostState) {
+    // Prima il forwarder: abortito lui, il canale capture si chiude e il thread
+    // di cattura non può più restare bloccato in `blocking_send` (e non può
+    // inviare Key in coda dopo il Release).
+    if let Some(f) = h.forward.take() {
+        f.abort();
+    }
     h.capture = None; // il Drop del handle ferma il thread di cattura
 }
 
@@ -593,12 +627,13 @@ fn session_ids_for_fingerprint(map: &HashMap<u64, String>, fp: &str) -> Vec<u64>
 }
 
 /// Cambio tastiera con un client attivo: rilascia i tasti e torna locale.
+/// Prima ferma cattura/forwarder, poi invia `Release`: nessun `Key` può seguirlo.
 fn release_focus_on_keyboard_change(h: &mut HostState) -> Option<u64> {
     let prev = h.focus.set_local()?;
+    stop_capture(h);
     if let Some(tx) = h.sessions.get(&prev) {
         let _ = tx.try_send(SessionMsg::Release);
     }
-    stop_capture(h);
     Some(prev)
 }
 
@@ -609,9 +644,11 @@ async fn load_host_identity(dir: &Path) -> Option<HostState> {
             identity: Arc::new(id),
             keyboard: None,
             capture: None,
+            forward: None,
             sessions: HashMap::new(),
             session_names: HashMap::new(),
             session_fps: HashMap::new(),
+            session_cancel: HashMap::new(),
             focus: HostFocus::default(),
         }),
         Ok(Err(e)) => {
@@ -664,10 +701,12 @@ fn handle_host_event(
             name,
             fingerprint,
             out,
+            cancel,
         } => {
             h.sessions.insert(id, out);
             h.session_names.insert(id, name);
             h.session_fps.insert(id, fingerprint);
+            h.session_cancel.insert(id, cancel);
         }
         HostEvent::FocusRequest { id } => {
             if h.keyboard.is_none() {
@@ -675,15 +714,20 @@ fn handle_host_event(
             }
             let outcome = h.focus.request_focus(id);
             if let Some(prev) = outcome.release_previous {
+                // Prima ferma cattura/forwarder, poi il Release al precedente:
+                // nessun Key in coda può arrivare dopo il Release.
+                stop_capture(h);
                 if let Some(tx) = h.sessions.get(&prev) {
                     let _ = tx.try_send(SessionMsg::Release);
                 }
+            } else {
+                // Richiesta ripetuta dallo stesso client: niente doppia cattura.
                 stop_capture(h);
             }
             if let Some(kb) = h.keyboard.clone() {
                 let (tx, mut rx) = mpsc::channel::<KeyEvent>(256);
                 let out = h.sessions.get(&id).cloned();
-                tokio::spawn(async move {
+                let forward = tokio::spawn(async move {
                     let Some(out) = out else { return };
                     while let Some(key) = rx.recv().await {
                         if out
@@ -698,6 +742,7 @@ fn handle_host_event(
                         }
                     }
                 });
+                h.forward = Some(forward);
                 if let Ok(handle) = start_capture(&kb, tx) {
                     h.capture = Some(handle);
                 }
@@ -712,6 +757,7 @@ fn handle_host_event(
             h.sessions.remove(&id);
             h.session_names.remove(&id);
             h.session_fps.remove(&id);
+            h.session_cancel.remove(&id);
             if h.focus.client_disconnected(id) {
                 stop_capture(h);
             }
@@ -850,10 +896,16 @@ async fn do_pair_client(
         .await
         .map_err(|_| "identità non disponibile".to_string())?
         .map_err(|_| "identità non disponibile".to_string())?;
-    let tcp = tokio::net::TcpStream::connect(target)
-        .await
-        .map_err(|_| "host non raggiungibile".to_string())?;
-    let info = crypto::pair_client(tcp, code, "PC", &identity)
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::TcpStream::connect(target),
+    )
+    .await
+    .map_err(|_| "host non raggiungibile".to_string())?
+    .map_err(|_| "host non raggiungibile".to_string())?;
+    // Nome del client = hostname locale, non "PC" né il nome dell'host.
+    let client_name = hostname_fallback();
+    let info = crypto::pair_client(tcp, code, &client_name, &identity)
         .await
         .map_err(|e| e.to_string())?;
     config.role = Some(Role::Client);
@@ -877,12 +929,16 @@ fn spawn_client(
         let mut sink = new_sink();
         let mut pressed = PressedKeys::default();
         let mut backoff = 0usize;
+        // Nome con cui il client si presenta all'host = hostname della sua macchina.
+        let client_name = hostname_fallback();
+        // Alterna indirizzo salvato e discovery finché uno dei due funziona.
+        let mut force_discovery = false;
         loop {
             let host_name = config
                 .host_name
                 .clone()
                 .unwrap_or_else(|| "host".to_string());
-            let addr = match resolve_host_addr(&config).await {
+            let addr = match resolve_host_addr_with(&config, force_discovery).await {
                 Some(a) => a,
                 None => {
                     let _ = ev_tx
@@ -933,18 +989,16 @@ fn spawn_client(
                     break;
                 }
             };
-            let mut conn = match ClientConn::connect(
-                addr,
-                tls,
-                &config.host_name.clone().unwrap_or_else(|| "PC".into()),
-            )
-            .await
-            {
+            let mut conn = match ClientConn::connect(addr, tls, &client_name).await {
                 Ok(c) => c,
                 Err(_) => {
-                    // L'IP salvato può essere cambiato (DHCP) dopo un riavvio:
-                    // al prossimo giro prova il discovery filtrato per pin.
-                    config.host_addr = None;
+                    // L'IP salvato può essere cambiato (DHCP): al prossimo giro
+                    // prova il discovery filtrato per pin, poi ritenta il salvato
+                    // (chi usa "Opzioni avanzate" con broadcast bloccato non perde
+                    // per sempre il proprio indirizzo).
+                    if config.host_addr.is_some() {
+                        force_discovery = !force_discovery;
+                    }
                     let _ = ev_tx
                         .send(ClientEvent::Status(StatusSnapshot::ClientConnecting))
                         .await;
@@ -952,6 +1006,11 @@ fn spawn_client(
                     continue;
                 }
             };
+            // Connesso via discovery: memorizza l'IP trovato per i prossimi giri.
+            if force_discovery {
+                config.host_addr = Some(addr.to_string());
+                force_discovery = false;
+            }
             backoff = 0;
             let _ = ev_tx
                 .send(ClientEvent::Status(StatusSnapshot::ClientIdle {
@@ -1030,11 +1089,19 @@ fn next_backoff(backoff: &mut usize) -> Duration {
 }
 
 /// Indirizzo dell'host: `host_addr` se configurato, altrimenti discovery per pin.
+#[cfg(test)]
 async fn resolve_host_addr(config: &Config) -> Option<SocketAddr> {
-    if let Some(addr) = config
-        .host_addr
-        .as_deref()
-        .and_then(|a| a.parse::<SocketAddr>().ok())
+    resolve_host_addr_with(config, false).await
+}
+
+/// Come [`resolve_host_addr`], ma con `skip_saved` salta l'indirizzo salvato e
+/// forza il discovery (fallback se l'IP salvato non risponde più).
+async fn resolve_host_addr_with(config: &Config, skip_saved: bool) -> Option<SocketAddr> {
+    if !skip_saved
+        && let Some(addr) = config
+            .host_addr
+            .as_deref()
+            .and_then(|a| a.parse::<SocketAddr>().ok())
     {
         // Config vecchie (o indirizzo inserito a mano) possono contenere la porta
         // di pairing: la sessione TLS è sempre su SESSION_PORT.

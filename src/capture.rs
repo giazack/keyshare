@@ -70,8 +70,11 @@ pub fn start_capture(info: &KeyboardInfo, tx: Sender<KeyEvent>) -> std::io::Resu
                 Ok(d) => d,
                 Err(_) => return, // device sparito: il canale si chiude da solo
             };
-            // grab best-effort: se un altro reader lo tiene, la cattura non parte.
-            let _ = dev.grab();
+            // Se il grab esclusivo fallisce (es. altro lettore) la cattura non
+            // parte: meglio nessun tasto che doppia digitazione locale+remota.
+            if dev.grab().is_err() {
+                return;
+            }
             let _ = dev.set_nonblocking(true);
             let mut closed = false;
             while !stop_thread.load(Ordering::SeqCst) && !closed {

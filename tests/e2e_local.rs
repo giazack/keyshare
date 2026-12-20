@@ -453,3 +453,47 @@ async fn focus_roundtrip() {
         SessionMsg::FocusGranted
     ));
 }
+
+#[tokio::test]
+async fn client_recv_is_cancel_safe_mid_frame() {
+    use tastiera_wireless::net::client::ClientConn;
+
+    let (client_id, host_id, _host_fp, client_fp) = pair_two_identities().await;
+    let (listener, _allowed, cfg) = test_server(&host_id, vec![client_fp]).await;
+    let addr = listener.local_addr().unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
+
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        // Hello
+        let _ = read_session_frame(&mut tls).await.unwrap();
+        // Frame completo (Release) spedito a metà: header, pausa, corpo.
+        let full = tastiera_wireless::protocol::encode_session_frame(&SessionMsg::Release).unwrap();
+        let (header, body) = full.split_at(4);
+        tls.write_all(header).await.unwrap();
+        tls.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        tls.write_all(body).await.unwrap();
+        tls.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+
+    let client_cfg =
+        crypto::client_tls_config(&client_id, &host_id.fingerprint()).expect("client config");
+    let mut conn = ClientConn::connect(addr, client_cfg, "PC-1")
+        .await
+        .expect("connect");
+    // Primo tentativo cancellato a metà frame (dopo l'header): non deve
+    // desincronizzare lo stream TLS.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), conn.recv())
+            .await
+            .is_err()
+    );
+    let msg = tokio::time::timeout(Duration::from_secs(2), conn.recv())
+        .await
+        .expect("secondo recv in tempo")
+        .expect("frame valido");
+    assert!(matches!(msg, SessionMsg::Release));
+}

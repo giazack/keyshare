@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::inject::KeySink;
@@ -24,6 +25,12 @@ use crate::protocol::{SessionMsg, encode_session_frame, read_session_frame};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Timeout inattivo su `recv` (il client invia Ping ogni 5 s, l'host risponde Pong).
 const RECV_TIMEOUT: Duration = Duration::from_secs(60);
+/// Timeout di ogni scrittura: un host che non legge non deve bloccare il client.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Capacità del canale di frame dal lettore al loop client.
+const FRAMES_CHANNEL: usize = 64;
+
+type TlsStream = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
 /// Errori della connessione client: `Display` fisso, mai dati del peer.
 #[derive(Debug, thiserror::Error)]
@@ -47,8 +54,14 @@ pub enum ClientError {
 }
 
 /// Connessione di sessione verso un host: una sola alla volta, monouso.
+///
+/// La lettura avviene in un task dedicato che possiede la metà di lettura:
+/// così `recv()` è cancel-safe (consuma un canale mpsc) e un `select!` che
+/// annulla `recv()` non può lasciare il framing TLS a metà frame.
 pub struct ClientConn {
-    stream: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+    writer: WriteHalf<TlsStream>,
+    frames: mpsc::Receiver<Result<SessionMsg, ClientError>>,
+    reader: tokio::task::JoinHandle<()>,
 }
 
 impl ClientConn {
@@ -65,7 +78,7 @@ impl ClientConn {
         let _ = tcp.set_nodelay(true);
         // Il nome del peer è sempre "host": il pin è sull'indirizzo, non sul DNS.
         let server_name = ServerName::try_from("host").map_err(|_| ClientError::Tls)?;
-        let stream = tokio::time::timeout(
+        let mut stream = tokio::time::timeout(
             CONNECT_TIMEOUT,
             tokio_rustls::TlsConnector::from(tls).connect(server_name, tcp),
         )
@@ -75,35 +88,73 @@ impl ClientConn {
             debug!(%e, "handshake TLS fallito");
             ClientError::Tls
         })?;
-        let mut conn = Self { stream };
-        conn.send(&SessionMsg::Hello {
+
+        let hello = encode_session_frame(&SessionMsg::Hello {
             version: crate::protocol::PROTOCOL_VERSION,
             name: name.to_string(),
         })
-        .await?;
-        Ok(conn)
+        .map_err(|_| ClientError::Protocol)?;
+        tokio::time::timeout(SEND_TIMEOUT, async {
+            stream.write_all(&hello).await?;
+            stream.flush().await
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)?
+        .map_err(|_| ClientError::Io)?;
+
+        let (mut read_half, write_half) = tokio::io::split(stream);
+        let (tx, rx) = mpsc::channel::<Result<SessionMsg, ClientError>>(FRAMES_CHANNEL);
+        let reader = tokio::spawn(async move {
+            let _: ReadHalf<TlsStream> = read_half;
+            loop {
+                let res =
+                    match tokio::time::timeout(RECV_TIMEOUT, read_session_frame(&mut read_half))
+                        .await
+                    {
+                        Ok(Ok(msg)) => Ok(msg),
+                        Ok(Err(e)) => {
+                            debug!(%e, "lettura sessione terminata");
+                            Err(ClientError::Protocol)
+                        }
+                        Err(_) => Err(ClientError::Timeout),
+                    };
+                let failed = res.is_err();
+                if tx.send(res).await.is_err() || failed {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            writer: write_half,
+            frames: rx,
+            reader,
+        })
     }
 
-    /// Invia un frame (validato) con flush immediato.
+    /// Invia un frame (validato) con flush immediato e timeout.
     pub async fn send(&mut self, msg: &SessionMsg) -> Result<(), ClientError> {
         let frame = encode_session_frame(msg).map_err(|_| ClientError::Protocol)?;
-        self.stream
-            .write_all(&frame)
-            .await
-            .map_err(|_| ClientError::Io)?;
-        self.stream.flush().await.map_err(|_| ClientError::Io)
+        tokio::time::timeout(SEND_TIMEOUT, async {
+            self.writer.write_all(&frame).await?;
+            self.writer.flush().await
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)?
+        .map_err(|_| ClientError::Io)
     }
 
-    /// Legge un frame validato, con timeout inattivo. EOF/errore -> `Err`.
+    /// Riceve il prossimo frame dal lettore dedicato. Cancel-safe.
     pub async fn recv(&mut self) -> Result<SessionMsg, ClientError> {
-        match tokio::time::timeout(RECV_TIMEOUT, read_session_frame(&mut self.stream)).await {
-            Ok(Ok(msg)) => Ok(msg),
-            Ok(Err(e)) => {
-                debug!(%e, "lettura sessione terminata");
-                Err(ClientError::Protocol)
-            }
-            Err(_) => Err(ClientError::Timeout),
+        match self.frames.recv().await {
+            Some(res) => res,
+            None => Err(ClientError::Io),
         }
+    }
+}
+
+impl Drop for ClientConn {
+    fn drop(&mut self) {
+        self.reader.abort();
     }
 }
 

@@ -39,6 +39,9 @@ pub enum HostEvent {
         /// Fingerprint del certificato client (per rimuovere solo quel PC).
         fingerprint: String,
         out: mpsc::Sender<SessionMsg>,
+        /// Revoca della sessione: `notify_one()` chiude la connessione TLS attiva.
+        /// Un semplice drop (es. backend/test che non lo usano) non revoca nulla.
+        cancel: Arc<tokio::sync::Notify>,
     },
     /// Il client chiede il focus della tastiera.
     FocusRequest { id: u64 },
@@ -132,12 +135,14 @@ async fn handle_connection(
             }
         };
 
+    let cancel = Arc::new(tokio::sync::Notify::new());
     if events
         .send(HostEvent::Connected {
             id,
             name,
             fingerprint: peer_fp,
             out: out_tx.clone(),
+            cancel: Arc::clone(&cancel),
         })
         .await
         .is_err()
@@ -146,16 +151,24 @@ async fn handle_connection(
     }
 
     loop {
-        let msg = match tokio::time::timeout(SESSION_IDLE, read_session_frame(&mut read_half)).await
-        {
-            Ok(Ok(m)) => m,
-            Ok(Err(e)) => {
-                debug!(id, %e, "lettura sessione terminata");
+        let msg = tokio::select! {
+            // Revoca (es. RemoveClient): chiudiamo la connessione e usciamo.
+            _ = cancel.notified() => {
+                debug!(id, "sessione revocata dal backend");
                 break;
             }
-            Err(_) => {
-                debug!(id, "sessione inattiva: chiusura");
-                break;
+            res = tokio::time::timeout(SESSION_IDLE, read_session_frame(&mut read_half)) => {
+                match res {
+                    Ok(Ok(m)) => m,
+                    Ok(Err(e)) => {
+                        debug!(id, %e, "lettura sessione terminata");
+                        break;
+                    }
+                    Err(_) => {
+                        debug!(id, "sessione inattiva: chiusura");
+                        break;
+                    }
+                }
             }
         };
         match msg {
@@ -194,7 +207,13 @@ async fn writer_task(
                 continue;
             }
         };
-        if write_half.write_all(&frame).await.is_err() || write_half.flush().await.is_err() {
+        // Un client che smette di leggere non deve bloccare il writer per sempre.
+        let wrote = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            write_half.write_all(&frame).await?;
+            write_half.flush().await
+        })
+        .await;
+        if !matches!(wrote, Ok(Ok(()))) {
             break;
         }
     }
