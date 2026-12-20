@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1.0.105"
 eframe = "0.35.0"
+egui = "0.35.0"
 evdev = "0.13.2"
 hex = "0.4.3"
 hmac = "0.12.1"

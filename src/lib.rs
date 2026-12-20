@@ -25,3 +25,6 @@ pub mod backend;
 
 /// Protocollo binario di sessione: framing, messaggi e validazione fail-closed.
 pub mod protocol;
+
+/// UI: tema, wizard di configurazione e quadratino (Task 13-14).
+pub mod ui;
