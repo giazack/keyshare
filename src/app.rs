@@ -165,8 +165,10 @@ impl App {
                 };
             }
             SetupAction::Quit => {
-                // Chiude solo la finestra di configurazione corrente:
-                // il quadratino (viewport root) resta sul desktop.
+                // Chiude solo la finestra di configurazione: torna al quadratino.
+                // Cambiare screen è essenziale: altrimenti il frame dopo il wizard
+                // verrebbe ricreato da `show_viewport_immediate`.
+                self.screen = Screen::Widget;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             SetupAction::QuitApp => {
