@@ -14,7 +14,8 @@ egui = "0.35.0"
 evdev = "0.13.2"
 hex = "0.4.3"
 hmac = "0.12.1"
-postcard = { version = "1.2.0", features = ["alloc"] }
+# Niente default features (heapless non usato): solo alloc per to_allocvec.
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 rand = "0.10.5"
 rcgen = "0.14.12"
 rustls-pki-types = "1.16.0"
@@ -33,6 +34,12 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 libc = "0.2" # openat/renameat/fchmod su dirfd (anti-TOCTOU in config load/save)
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[profile.release]
+# Binario più piccolo e un po' più veloce nel percorso caldo.
+lto = "thin"
+codegen-units = 1
+strip = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
