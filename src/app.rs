@@ -15,7 +15,12 @@ use crate::devices::list_keyboards;
 use crate::ui::widget::WidgetAction;
 use crate::ui::{Screen, SetupAction, SetupModel, setup, theme, widget};
 
-/// Stato iniziale derivato dalla config salvata ( Uguale a `backend::status_from_config`).
+/// Il quadratino è visibile solo quando non c'è una schermata di setup aperta.
+fn widget_visible_for(screen: &Screen) -> bool {
+    matches!(screen, Screen::Widget)
+}
+
+/// Stato iniziale derivato dalla config salvata (Uguale a `backend::status_from_config`).
 fn initial_status(config: &Config) -> StatusSnapshot {
     match config.role {
         None => StatusSnapshot::Unconfigured,
@@ -34,6 +39,8 @@ pub struct App {
     code_deadline: Option<Instant>,
     /// Ruolo salvato, usato per decidere dove tornare dopo il wizard.
     role: Option<Role>,
+    /// Ultima visibilità inviata al viewport: evita di nascondere/mostrare a ogni frame.
+    widget_visible: bool,
 }
 
 impl App {
@@ -65,6 +72,7 @@ impl App {
             status,
             code_deadline: None,
             role,
+            widget_visible: true,
         }
     }
 
@@ -185,9 +193,15 @@ impl eframe::App for App {
         self.tick_countdown();
         ctx.request_repaint_after(Duration::from_millis(200));
 
-        if self.screen != Screen::Widget {
-            // Nascondi il quadratino mentre il wizard è aperto.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Invia il comando SOLO al cambio di stato: farlo ogni frame fa
+        // riaprire/chiudere la finestra a ogni repaint (effetto "vibrante").
+        let want_visible = widget_visible_for(&self.screen);
+        if want_visible != self.widget_visible {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(want_visible));
+            self.widget_visible = want_visible;
+        }
+
+        if !want_visible {
             let id = egui::ViewportId::from_hash_of("tastiera-wireless-setup");
             let builder = egui::ViewportBuilder::default()
                 .with_title("Tastiera Wireless")
@@ -195,15 +209,28 @@ impl eframe::App for App {
                 .with_resizable(false);
             let this = &mut *self;
             ctx.show_viewport_immediate(id, builder, |ui, _class| {
-                if let Some(action) = setup::show(ui, &mut this.screen, &mut this.model) {
-                    this.handle_setup_action(action, ui.ctx());
-                }
+                // L'Ui del viewport è grezza: senza un pannello i controlli si
+                // accatastano in alto a sinistra senza margini né sfondo.
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(action) = setup::show(ui, &mut this.screen, &mut this.model) {
+                        this.handle_setup_action(action, ui.ctx());
+                    }
+                });
             });
-        } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            if let Some(action) = widget::show(ui, &self.status, self.role) {
-                self.handle_widget_action(action, &ctx);
-            }
+        } else if let Some(action) = widget::show(ui, &self.status, self.role) {
+            self.handle_widget_action(action, &ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_hidden_while_wizard_is_open() {
+        assert!(!widget_visible_for(&Screen::RoleChoice));
+        assert!(!widget_visible_for(&Screen::ClientPair));
+        assert!(widget_visible_for(&Screen::Widget));
     }
 }
