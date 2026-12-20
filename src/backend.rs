@@ -946,9 +946,7 @@ async fn resolve_host_addr(config: &Config) -> Option<SocketAddr> {
     }
     let fp = config.host_fingerprint.as_deref()?;
     let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
-    let broadcast: SocketAddr = format!("255.255.255.255:{DISCOVERY_PORT}")
-        .parse()
-        .ok()?;
+    let broadcast: SocketAddr = format!("255.255.255.255:{DISCOVERY_PORT}").parse().ok()?;
     let found = discover_with_addr(socket, broadcast, Duration::from_millis(600))
         .await
         .ok()?;

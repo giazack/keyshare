@@ -1,6 +1,8 @@
 //! Tema scuro condiviso da widget e wizard (Task 13).
 
-use egui::{Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, TextStyle, Visuals};
+use egui::{
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, TextStyle, Visuals,
+};
 
 /// Sfondo della finestra widget.
 pub const BG: Color32 = Color32::from_rgb(24, 24, 27);
@@ -54,9 +56,15 @@ pub fn apply(ctx: &Context) {
         style.spacing.button_padding = egui::vec2(14.0, 8.0);
         style.visuals.window_corner_radius = CornerRadius::same(12);
         style.visuals.menu_corner_radius = CornerRadius::same(12);
-        style.text_styles.insert(TextStyle::Heading, egui::FontId::proportional(26.0));
-        style.text_styles.insert(TextStyle::Body, egui::FontId::proportional(15.0));
-        style.text_styles.insert(TextStyle::Monospace, egui::FontId::monospace(15.0));
+        style
+            .text_styles
+            .insert(TextStyle::Heading, egui::FontId::proportional(26.0));
+        style
+            .text_styles
+            .insert(TextStyle::Body, egui::FontId::proportional(15.0));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, egui::FontId::monospace(15.0));
     });
 
     // Font monospace esplicito per il codice di pairing (se disponibile).

@@ -5,7 +5,7 @@
 //! cambia tastiera, esci). Il mouse NON viene mai catturato dalla grab: un clic sul
 //! quadratino basta sempre per uscire da una sessione remota.
 
-use egui::{Color32, Id, Rect, RichText, Sense, StrokeKind, ViewportCommand, Vec2};
+use egui::{Color32, Id, Rect, RichText, Sense, StrokeKind, Vec2, ViewportCommand};
 
 use crate::backend::StatusSnapshot;
 use crate::ui::{status_tooltip, status_widget_color, theme};
@@ -35,9 +35,14 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
     let ctx = ui.ctx().clone();
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(egui::Margin::same(4)))
+        .frame(
+            egui::Frame::NONE
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(egui::Margin::same(4)),
+        )
         .show(ui, |ui| {
-            let (rect, response) = ui.allocate_at_least(egui::vec2(SIZE[0], SIZE[1]), Sense::click_and_drag());
+            let (rect, response) =
+                ui.allocate_at_least(egui::vec2(SIZE[0], SIZE[1]), Sense::click_and_drag());
             let center = rect.center();
             let box_rect = Rect::from_center_size(center, egui::vec2(SIZE[0], SIZE[1]));
             let color = status_widget_color(status);
@@ -50,7 +55,11 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
                 StrokeKind::Inside,
             );
             // Indicatore di stato: pallino in basso a destra.
-            painter.circle_filled(box_rect.right_bottom() - Vec2::splat(10.0), 4.0, Color32::from_white_alpha(220));
+            painter.circle_filled(
+                box_rect.right_bottom() - Vec2::splat(10.0),
+                4.0,
+                Color32::from_white_alpha(220),
+            );
 
             if response.dragged() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -64,7 +73,9 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
             response.on_hover_text(status_tooltip(status));
         });
 
-    let menu_open = ctx.data_mut(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+    let menu_open = ctx
+        .data_mut(|d| d.get_temp::<bool>(menu_id))
+        .unwrap_or(false);
     if menu_open {
         let mut close = false;
         let mut picked = None;
@@ -72,23 +83,26 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
             .order(egui::Order::Tooltip)
             .fixed_pos(egui::pos2(8.0, 8.0))
             .show(&ctx, |ui| {
-                egui::Frame::NONE.fill(theme::CARD).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                    ui.colored_label(theme::TEXT, RichText::new("Tastiera Wireless").strong());
-                    if ui.button("Accoppia nuovo PC").clicked() {
-                        picked = Some(WidgetAction::PairNew);
-                    }
-                    if ui.button("PC accoppiati").clicked() {
-                        picked = Some(WidgetAction::Manage);
-                    }
-                    if ui.button("Cambia tastiera").clicked() {
-                        picked = Some(WidgetAction::ChangeKeyboard);
-                    }
-                    ui.separator();
-                    if ui.button("Esci").clicked() {
-                        picked = Some(WidgetAction::Quit);
-                    }
-                    close = true;
-                });
+                egui::Frame::NONE
+                    .fill(theme::CARD)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.colored_label(theme::TEXT, RichText::new("Tastiera Wireless").strong());
+                        if ui.button("Accoppia nuovo PC").clicked() {
+                            picked = Some(WidgetAction::PairNew);
+                        }
+                        if ui.button("PC accoppiati").clicked() {
+                            picked = Some(WidgetAction::Manage);
+                        }
+                        if ui.button("Cambia tastiera").clicked() {
+                            picked = Some(WidgetAction::ChangeKeyboard);
+                        }
+                        ui.separator();
+                        if ui.button("Esci").clicked() {
+                            picked = Some(WidgetAction::Quit);
+                        }
+                        close = true;
+                    });
             });
         ctx.data_mut(|d| d.insert_temp(menu_id, false));
         action = picked.or(if close { action } else { None });

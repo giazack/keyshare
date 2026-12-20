@@ -10,7 +10,9 @@ use egui::{Align, Color32, RichText, Ui};
 
 use crate::backend::{HostCandidate, PAIRING_PORT, StatusSnapshot};
 use crate::config::SavedDevice;
-use crate::ui::{Screen, SetupAction, SetupModel, format_countdown, is_valid_code, status_widget_color, theme};
+use crate::ui::{
+    Screen, SetupAction, SetupModel, format_countdown, is_valid_code, status_widget_color, theme,
+};
 
 /// Mostra la schermata corrente e restituisce l'azione scelta (None = niente).
 pub fn show(ui: &mut Ui, screen: &mut Screen, model: &mut SetupModel) -> Option<SetupAction> {
@@ -51,11 +53,19 @@ fn role_choice(ui: &mut Ui) -> Option<SetupAction> {
     title(ui, "Da dove vuoi condividere la tastiera?");
     ui.add_space(12.0);
     let mut action = None;
-    if card(ui, "Questo PC ha la tastiera", "La tastiera Bluetooth resta su questo PC e viene condivisa.") {
+    if card(
+        ui,
+        "Questo PC ha la tastiera",
+        "La tastiera Bluetooth resta su questo PC e viene condivisa.",
+    ) {
         action = Some(SetupAction::ChooseHost);
     }
     ui.add_space(8.0);
-    if card(ui, "Questo PC la riceve", "Usi la tastiera di un altro PC di questa rete.") {
+    if card(
+        ui,
+        "Questo PC la riceve",
+        "Usi la tastiera di un altro PC di questa rete.",
+    ) {
         action = Some(SetupAction::ChooseClient);
     }
     ui.add_space(16.0);
@@ -73,11 +83,23 @@ fn keyboard_choice(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
     }
     let mut action = None;
     for kb in model.keyboards.clone() {
-        let saved = SavedDevice { name: kb.name.clone(), vendor: kb.vendor, product: kb.product };
+        let saved = SavedDevice {
+            name: kb.name.clone(),
+            vendor: kb.vendor,
+            product: kb.product,
+        };
         let selected = model.selected.as_ref() == Some(&saved);
-        let badge = if kb.vendor != 0 { "Bluetooth/USB" } else { "USB" };
+        let badge = if kb.vendor != 0 {
+            "Bluetooth/USB"
+        } else {
+            "USB"
+        };
         ui.horizontal(|ui| {
-            let label = RichText::new(format!("{}  ·  {}", kb.name, badge)).color(if selected { theme::ACCENT } else { theme::TEXT });
+            let label = RichText::new(format!("{}  ·  {}", kb.name, badge)).color(if selected {
+                theme::ACCENT
+            } else {
+                theme::TEXT
+            });
             if ui.selectable_label(selected, label).clicked() {
                 model.selected = Some(saved.clone());
                 action = Some(SetupAction::SelectDevice(saved));
@@ -109,13 +131,13 @@ fn host_pairing(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.colored_label(
-                    theme::TEXT,
-                    RichText::new(code).monospace().size(44.0),
-                );
+                ui.colored_label(theme::TEXT, RichText::new(code).monospace().size(44.0));
             });
             ui.add_space(6.0);
-            muted(ui, &format!("Valido per {}", format_countdown(model.code_remaining_secs)));
+            muted(
+                ui,
+                &format!("Valido per {}", format_countdown(model.code_remaining_secs)),
+            );
             muted(ui, "Sull'altro PC apri l'app e inserisci questo codice.");
             ui.add_space(12.0);
             if ui.button("Annulla").clicked() {
@@ -125,7 +147,13 @@ fn host_pairing(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
         None => {
             title(ui, "Accoppiamento");
             ui.add_space(12.0);
-            if ui.add_sized([ui.available_width(), 48.0], egui::Button::new(RichText::new("Accoppia un altro PC").size(18.0))).clicked() {
+            if ui
+                .add_sized(
+                    [ui.available_width(), 48.0],
+                    egui::Button::new(RichText::new("Accoppia un altro PC").size(18.0)),
+                )
+                .clicked()
+            {
                 action = Some(SetupAction::PairNew);
             }
         }
@@ -208,10 +236,20 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
     model.code_input.truncate(6);
 
     ui.add_space(12.0);
-    let addr = if model.advanced_addr.trim().is_empty() { None } else { Some(model.advanced_addr.trim().to_string()) };
+    let addr = if model.advanced_addr.trim().is_empty() {
+        None
+    } else {
+        Some(model.advanced_addr.trim().to_string())
+    };
     let mut action = None;
     ui.add_enabled_ui(is_valid_code(&model.code_input), |ui| {
-        if ui.add_sized([ui.available_width(), 44.0], egui::Button::new(RichText::new("Accoppia").size(17.0))).clicked() {
+        if ui
+            .add_sized(
+                [ui.available_width(), 44.0],
+                egui::Button::new(RichText::new("Accoppia").size(17.0)),
+            )
+            .clicked()
+        {
             action = Some(SetupAction::PairClient {
                 code: model.code_input.clone(),
                 host_addr: addr.clone(),
@@ -248,7 +286,14 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
     }
     if let Some(msg) = model.message.clone() {
         ui.add_space(8.0);
-        ui.colored_label(if msg.contains("Nessun") { theme::DANGER } else { Color32::TRANSPARENT }, msg);
+        ui.colored_label(
+            if msg.contains("Nessun") {
+                theme::DANGER
+            } else {
+                Color32::TRANSPARENT
+            },
+            msg,
+        );
     }
     ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
         if ui.button("Indietro").clicked() {

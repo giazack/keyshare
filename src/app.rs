@@ -1,0 +1,202 @@
+//! App eframe: quadratino sempre in primo piano + wizard di configurazione.
+//!
+//! Due viewport: il root 64×64 trasparente con il quadratino, e una finestra
+//! di setup 520×640 mostrata finché la configurazione non è completata (o quando
+//! l'utente apre il menu del quadratino). Il backend gira su un thread proprio e
+//! sveglia la UI con `request_repaint` a ogni evento.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use crate::backend::{Backend, BackendEvent, StatusSnapshot, UiCommand};
+use crate::config::{Config, Role, load_config};
+use crate::devices::list_keyboards;
+use crate::ui::widget::WidgetAction;
+use crate::ui::{Screen, SetupAction, SetupModel, setup, theme, widget};
+
+/// Stato iniziale derivato dalla config salvata ( Uguale a `backend::status_from_config`).
+fn initial_status(config: &Config) -> StatusSnapshot {
+    match config.role {
+        None => StatusSnapshot::Unconfigured,
+        Some(Role::Host) => StatusSnapshot::HostWaitingDevice,
+        Some(Role::Client) => StatusSnapshot::ClientConnecting,
+    }
+}
+
+/// Applicazione eframe (Task 14).
+pub struct App {
+    backend: Backend,
+    screen: Screen,
+    model: SetupModel,
+    status: StatusSnapshot,
+    /// Scadenza del codice di pairing ricevuta dal backend.
+    code_deadline: Option<Instant>,
+    /// Ruolo salvato, usato per decidere dove tornare dopo il wizard.
+    role: Option<Role>,
+}
+
+impl App {
+    /// Crea l'app: tema, backend con wake, schermata iniziale dalla config.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let ctx = cc.egui_ctx.clone();
+        let backend = Backend::spawn(move || ctx.request_repaint());
+
+        let config = load_config().unwrap_or_default();
+        let role = config.role;
+        let screen = match &role {
+            None => Screen::RoleChoice,
+            Some(Role::Host) => Screen::Widget,
+            Some(Role::Client) if config.host_fingerprint.is_none() => Screen::ClientPair,
+            Some(Role::Client) => Screen::Widget,
+        };
+        let status = initial_status(&config);
+        let model = SetupModel {
+            paired_clients: config.paired_clients.clone(),
+            ..Default::default()
+        };
+
+        Self {
+            backend,
+            screen,
+            model,
+            status,
+            code_deadline: None,
+            role,
+        }
+    }
+
+    /// Drena gli eventi del backend aggiornando modello e schermata.
+    fn drain_events(&mut self) {
+        for ev in self.backend.poll_events() {
+            match ev {
+                BackendEvent::Status(s) => self.status = s,
+                BackendEvent::PairingCode { code, expires_at } => {
+                    self.model.code = Some(code);
+                    self.code_deadline = Some(expires_at);
+                    self.model.message = None;
+                    self.screen = Screen::HostPairing;
+                }
+                BackendEvent::PairingFinished { ok, message } => {
+                    self.model.busy = false;
+                    self.model.message = Some(message);
+                    if ok {
+                        self.model.code = None;
+                        self.code_deadline = None;
+                        if self.role == Some(Role::Client) {
+                            self.screen = Screen::Widget;
+                        }
+                    }
+                }
+                BackendEvent::PairedClients(list) => self.model.paired_clients = list,
+                BackendEvent::HostsFound(hosts) => self.model.hosts = hosts,
+            }
+        }
+    }
+
+    /// Aggiorna il countdown del codice monouso.
+    fn tick_countdown(&mut self) {
+        let Some(deadline) = self.code_deadline else {
+            return;
+        };
+        let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+        self.model.code_remaining_secs = left;
+        if left == 0 {
+            self.model.code = None;
+            self.code_deadline = None;
+        }
+    }
+
+    /// Traduce un'azione del wizard in comandi backend / cambi di schermata.
+    fn handle_setup_action(&mut self, action: SetupAction, ctx: &egui::Context) {
+        match action {
+            SetupAction::ChooseHost => {
+                self.role = Some(Role::Host);
+                self.model.keyboards = list_keyboards();
+                self.screen = Screen::KeyboardChoice;
+            }
+            SetupAction::ChooseClient => {
+                self.role = Some(Role::Client);
+                self.screen = Screen::ClientPair;
+                self.backend.send(UiCommand::StartClient);
+            }
+            SetupAction::SelectDevice(device) => self.model.selected = Some(device),
+            SetupAction::Refresh => self.model.keyboards = list_keyboards(),
+            SetupAction::Continue => {
+                if let Some(device) = self.model.selected.clone() {
+                    self.role = Some(Role::Host);
+                    self.backend.send(UiCommand::StartHost { device });
+                    self.screen = Screen::HostPairing;
+                    self.backend.send(UiCommand::PairNewClient);
+                }
+            }
+            SetupAction::PairNew => {
+                self.screen = Screen::HostPairing;
+                self.backend.send(UiCommand::PairNewClient);
+            }
+            SetupAction::CancelPair => {
+                self.model.code = None;
+                self.code_deadline = None;
+                self.backend.send(UiCommand::CancelPairing);
+            }
+            SetupAction::RemoveClient(fingerprint) => {
+                self.backend.send(UiCommand::RemoveClient { fingerprint });
+            }
+            SetupAction::PairClient { code, host_addr } => {
+                self.model.busy = true;
+                self.model.message = None;
+                self.backend.send(UiCommand::PairClient { code, host_addr });
+            }
+            SetupAction::Back => self.screen = Screen::Widget,
+            SetupAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    /// Traduce un clic sul quadratino.
+    fn handle_widget_action(&mut self, action: WidgetAction, ctx: &egui::Context) {
+        match action {
+            WidgetAction::Click => self.backend.send(UiCommand::ClickWidget),
+            WidgetAction::PairNew => {
+                self.screen = Screen::HostPairing;
+                self.backend.send(UiCommand::PairNewClient);
+            }
+            WidgetAction::Manage => self.screen = Screen::HostManage,
+            WidgetAction::ChangeKeyboard => {
+                self.model.keyboards = list_keyboards();
+                self.screen = Screen::KeyboardChoice;
+            }
+            WidgetAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.drain_events();
+        self.tick_countdown();
+        ctx.request_repaint_after(Duration::from_millis(200));
+
+        if self.screen != Screen::Widget {
+            // Nascondi il quadratino mentre il wizard è aperto.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            let id = egui::ViewportId::from_hash_of("tastiera-wireless-setup");
+            let builder = egui::ViewportBuilder::default()
+                .with_title("Tastiera Wireless")
+                .with_inner_size([520.0, 640.0])
+                .with_resizable(false);
+            let this = &mut *self;
+            ctx.show_viewport_immediate(id, builder, |ui, _class| {
+                if let Some(action) = setup::show(ui, &mut this.screen, &mut this.model) {
+                    this.handle_setup_action(action, ui.ctx());
+                }
+            });
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            if let Some(action) = widget::show(ui, &self.status) {
+                self.handle_widget_action(action, &ctx);
+            }
+        }
+    }
+}

@@ -48,7 +48,10 @@ pub enum SetupAction {
     /// Rimuove un PC accoppiato.
     RemoveClient(String),
     /// Accoppia verso un host con il codice indicato.
-    PairClient { code: String, host_addr: Option<String> },
+    PairClient {
+        code: String,
+        host_addr: Option<String>,
+    },
     /// Torna indietro.
     Back,
     /// Esci dall'app.
@@ -141,21 +144,43 @@ mod tests {
 
     #[test]
     fn widget_colors_by_status() {
-        assert_eq!(status_widget_color(&StatusSnapshot::HostLocal), theme::ACCENT);
         assert_eq!(
-            status_widget_color(&StatusSnapshot::HostRemote { client: "PC".into() }),
+            status_widget_color(&StatusSnapshot::HostLocal),
+            theme::ACCENT
+        );
+        assert_eq!(
+            status_widget_color(&StatusSnapshot::HostRemote {
+                client: "PC".into()
+            }),
             theme::REMOTE
         );
-        assert_eq!(status_widget_color(&StatusSnapshot::ClientActive), theme::ACTIVE);
-        assert_eq!(status_widget_color(&StatusSnapshot::ClientIdle { host: "H".into() }), theme::INACTIVE);
-        assert_eq!(status_widget_color(&StatusSnapshot::ClientConnecting), theme::INACTIVE);
-        assert_eq!(status_widget_color(&StatusSnapshot::ClientError("x".into())), theme::DANGER);
-        assert_eq!(status_widget_color(&StatusSnapshot::HostWaitingDevice), theme::INACTIVE);
+        assert_eq!(
+            status_widget_color(&StatusSnapshot::ClientActive),
+            theme::ACTIVE
+        );
+        assert_eq!(
+            status_widget_color(&StatusSnapshot::ClientIdle { host: "H".into() }),
+            theme::INACTIVE
+        );
+        assert_eq!(
+            status_widget_color(&StatusSnapshot::ClientConnecting),
+            theme::INACTIVE
+        );
+        assert_eq!(
+            status_widget_color(&StatusSnapshot::ClientError("x".into())),
+            theme::DANGER
+        );
+        assert_eq!(
+            status_widget_color(&StatusSnapshot::HostWaitingDevice),
+            theme::INACTIVE
+        );
     }
 
     #[test]
     fn tooltip_is_static_text() {
         assert!(!status_tooltip(&StatusSnapshot::HostLocal).is_empty());
-        assert!(!status_tooltip(&StatusSnapshot::ClientError("dettaglio".into())).contains("dettaglio"));
+        assert!(
+            !status_tooltip(&StatusSnapshot::ClientError("dettaglio".into())).contains("dettaglio")
+        );
     }
 }

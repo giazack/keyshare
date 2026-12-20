@@ -28,3 +28,6 @@ pub mod protocol;
 
 /// UI: tema, wizard di configurazione e quadratino (Task 13-14).
 pub mod ui;
+
+/// App eframe: due viewport e traduzione comandi/eventi (Task 14).
+pub mod app;
