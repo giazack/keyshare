@@ -107,9 +107,11 @@ pub enum BackendEvent {
     PairedClients(Vec<PairedClient>),
     /// Host trovati dal discovery (per la scelta in UI), con l'IP sorgente.
     HostsFound(Vec<HostCandidate>),
-    /// Stato live dell'host per le impostazioni: client connessi e chi ha il focus.
+    /// Stato live dell'host per le impostazioni: client connessi (nomi e
+    /// fingerprint) e chi ha il focus.
     HostClients {
         connected: Vec<String>,
+        connected_fps: Vec<String>,
         focus: Option<String>,
     },
 }
@@ -605,17 +607,28 @@ fn status_from_config(config: &Config) -> StatusSnapshot {
 
 /// Notifica alla UI l'elenco dei client connessi e chi ha il focus.
 fn emit_host_clients(h: &HostState, emit: &dyn Fn(BackendEvent)) {
-    let mut connected: Vec<String> = h
+    // Coppie (nome, fingerprint) allineate e ordinate per nome.
+    let mut pairs: Vec<(String, String)> = h
         .sessions
         .keys()
-        .filter_map(|id| h.session_names.get(id).cloned())
+        .filter_map(|id| {
+            let name = h.session_names.get(id)?.clone();
+            let fp = h.session_fps.get(id).cloned().unwrap_or_default();
+            Some((name, fp))
+        })
         .collect();
-    connected.sort();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let connected = pairs.iter().map(|(n, _)| n.clone()).collect();
+    let connected_fps = pairs.into_iter().map(|(_, f)| f).collect();
     let focus = h
         .focus
         .active()
         .and_then(|id| h.session_names.get(&id).cloned());
-    emit(BackendEvent::HostClients { connected, focus });
+    emit(BackendEvent::HostClients {
+        connected,
+        connected_fps,
+        focus,
+    });
 }
 
 fn host_status(h: &HostState) -> StatusSnapshot {
@@ -727,9 +740,21 @@ fn handle_host_event(
             cancel,
         } => {
             h.sessions.insert(id, out);
-            h.session_names.insert(id, name);
-            h.session_fps.insert(id, fingerprint);
+            h.session_names.insert(id, name.clone());
+            h.session_fps.insert(id, fingerprint.clone());
             h.session_cancel.insert(id, cancel);
+            // Tiene allineato il nome salvato (es. vecchio "PC") al nome reale
+            // annunciato dal client connesso.
+            if let Some(paired) = config
+                .paired_clients
+                .iter_mut()
+                .find(|p| p.fingerprint == fingerprint)
+                && paired.name != name
+            {
+                paired.name = name.clone();
+                save(dir, config);
+                emit(BackendEvent::PairedClients(config.paired_clients.clone()));
+            }
             emit_host_clients(h, emit);
         }
         HostEvent::FocusRequest { id } => {

@@ -95,12 +95,20 @@ fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
             if model.connected_clients.is_empty() {
                 muted(ui, "Nessun client collegato.");
             } else {
-                for name in &model.connected_clients {
+                for (i, name) in model.connected_clients.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.colored_label(theme::ACTIVE, "●");
                         ui.colored_label(theme::TEXT, name.clone());
                         if model.focus_client.as_deref() == Some(name.as_str()) {
                             ui.colored_label(theme::REMOTE, "sta usando la tastiera");
+                        }
+                        if let Some(fp) = model.connected_fps.get(i)
+                            && ui
+                                .button("🗑")
+                                .on_hover_text("Rimuovi questo client")
+                                .clicked()
+                        {
+                            action = Some(SetupAction::RemoveClient(fp.clone()));
                         }
                     });
                 }
@@ -117,7 +125,11 @@ fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
                 muted(ui, "Nessun PC accoppiato.");
             }
             for client in model.paired_clients.clone() {
-                let online = model.connected_clients.iter().any(|n| n == &client.name);
+                // Confronto per fingerprint: il nome può cambiare tra un avvio e l'altro.
+                let online = model
+                    .connected_fps
+                    .iter()
+                    .any(|fp| fp == &client.fingerprint);
                 ui.horizontal(|ui| {
                     if online {
                         ui.colored_label(theme::ACTIVE, "● connesso");
@@ -125,7 +137,11 @@ fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
                         ui.colored_label(theme::INACTIVE, "○ non connesso");
                     }
                     ui.colored_label(theme::TEXT, client.name.clone());
-                    if ui.button("Rimuovi").clicked() {
+                    if ui
+                        .button("🗑")
+                        .on_hover_text("Rimuovi questo PC accoppiato")
+                        .clicked()
+                    {
                         action = Some(SetupAction::RemoveClient(client.fingerprint));
                     }
                 });

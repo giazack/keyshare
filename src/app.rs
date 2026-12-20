@@ -99,8 +99,13 @@ impl App {
                     self.model.client_active = matches!(s, StatusSnapshot::ClientActive);
                     self.status = s;
                 }
-                BackendEvent::HostClients { connected, focus } => {
+                BackendEvent::HostClients {
+                    connected,
+                    connected_fps,
+                    focus,
+                } => {
                     self.model.connected_clients = connected;
+                    self.model.connected_fps = connected_fps;
                     self.model.focus_client = focus;
                 }
                 BackendEvent::PairingCode { code, expires_at } => {

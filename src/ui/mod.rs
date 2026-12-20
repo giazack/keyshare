@@ -105,8 +105,10 @@ pub struct SetupModel {
     pub host_keyboard_found: bool,
     /// Nome dell'host configurato (client).
     pub host_name: Option<String>,
-    /// Client attualmente connessi all'host (nomi).
+    /// Client attualmente connessi all'host (nomi, allineati a `connected_fps`).
     pub connected_clients: Vec<String>,
+    /// Fingerprint dei client connessi (stesso ordine di `connected_clients`).
+    pub connected_fps: Vec<String>,
     /// Client che in questo momento ha il focus della tastiera.
     pub focus_client: Option<String>,
     /// Client connesso all'host.
