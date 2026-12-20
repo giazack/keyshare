@@ -20,5 +20,8 @@ pub mod state;
 /// Rete: server di sessione, pairing e client TLS.
 pub mod net;
 
+/// Backend: runtime, orchestrazione host/client e comandi UI.
+pub mod backend;
+
 /// Protocollo binario di sessione: framing, messaggi e validazione fail-closed.
 pub mod protocol;

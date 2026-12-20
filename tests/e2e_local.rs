@@ -4,7 +4,6 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use tastiera_wireless::{
-    config::PairedClient,
     crypto::{self, Identity},
     net::host::{HostEvent, run_session_server},
     net::pairing::PairingSlot,
@@ -46,22 +45,12 @@ async fn test_server(
     client_fps: Vec<String>,
 ) -> (
     tokio::net::TcpListener,
-    Arc<RwLock<Vec<PairedClient>>>,
+    Arc<RwLock<Vec<String>>>,
     Arc<rustls::ServerConfig>,
 ) {
-    let allowed = Arc::new(RwLock::new(
-        client_fps
-            .iter()
-            .enumerate()
-            .map(|(i, fp)| PairedClient {
-                name: format!("PC-{i}"),
-                fingerprint: fp.clone(),
-            })
-            .collect::<Vec<_>>(),
-    ));
-    let shared = Arc::new(RwLock::new(client_fps));
-    let cfg =
-        crypto::server_tls_config_with_shared(host_id, Arc::clone(&shared)).expect("server config");
+    let allowed = Arc::new(RwLock::new(client_fps));
+    let cfg = crypto::server_tls_config_with_shared(host_id, Arc::clone(&allowed))
+        .expect("server config");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     (listener, allowed, cfg)
 }

@@ -19,7 +19,6 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::config::PairedClient;
 use crate::crypto::fingerprint_hex;
 use crate::protocol::{SessionMsg, read_session_frame};
 
@@ -50,7 +49,7 @@ pub enum HostEvent {
 pub async fn run_session_server(
     listener: tokio::net::TcpListener,
     tls: Arc<rustls::ServerConfig>,
-    allowed: Arc<RwLock<Vec<PairedClient>>>,
+    allowed: Arc<RwLock<Vec<String>>>,
     events: mpsc::Sender<HostEvent>,
 ) -> std::io::Result<()> {
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
@@ -77,7 +76,7 @@ async fn handle_connection(
     id: u64,
     acceptor: tokio_rustls::TlsAcceptor,
     stream: TcpStream,
-    allowed: Arc<RwLock<Vec<PairedClient>>>,
+    allowed: Arc<RwLock<Vec<String>>>,
     events: mpsc::Sender<HostEvent>,
 ) {
     let tls_stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
@@ -107,7 +106,7 @@ async fn handle_connection(
     let peer_fp = fingerprint_hex(&peer_cert);
     let authorized = allowed
         .read()
-        .map(|list| list.iter().any(|p| p.fingerprint == peer_fp))
+        .map(|list| list.contains(&peer_fp))
         .unwrap_or(false);
     if !authorized {
         // Chiusura silenziosa: nessun errore rivolto al peer (niente error oracle).
