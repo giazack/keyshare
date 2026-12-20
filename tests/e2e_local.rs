@@ -326,3 +326,141 @@ async fn expired_code_rejected() {
     assert!(res.is_err(), "codice scaduto: il client deve fallire");
     assert!(slot.lock().await.is_none(), "slot svuotato alla scadenza");
 }
+
+// ---------------------------------------------------------------------------
+// Task 11: connessione client
+// ---------------------------------------------------------------------------
+
+use tastiera_wireless::{
+    inject::KeySink,
+    net::client::{ClientConn, release_after_release_msg},
+    state::PressedKeys,
+};
+
+/// Sink finto per i test client (registra le pressioni, nessun `/dev/uinput`).
+#[derive(Default)]
+struct RecordSink(Vec<(u16, i32)>);
+
+impl KeySink for RecordSink {
+    fn key(&mut self, code: u16, value: i32) -> std::io::Result<()> {
+        self.0.push((code, value));
+        Ok(())
+    }
+}
+
+/// Server di sessione + canale eventi, comune ai test client.
+async fn spawn_session_server(
+    host_id: &Identity,
+    client_fp: String,
+) -> (std::net::SocketAddr, mpsc::Receiver<HostEvent>) {
+    let (listener, allowed, cfg) = test_server(host_id, vec![client_fp]).await;
+    let addr = listener.local_addr().unwrap();
+    let (events_tx, events_rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = run_session_server(listener, cfg, allowed, events_tx).await;
+    });
+    (addr, events_rx)
+}
+
+#[tokio::test]
+async fn client_connects_and_reads_release() {
+    let (client_id, host_id, _host_fp, client_fp) = pair_two_identities().await;
+    let (addr, mut events) = spawn_session_server(&host_id, client_fp).await;
+    let client_cfg =
+        crypto::client_tls_config(&client_id, &host_id.fingerprint()).expect("client config");
+    let mut conn = ClientConn::connect(addr, client_cfg, "PC-1")
+        .await
+        .expect("connect");
+
+    let HostEvent::Connected { out, name, .. } =
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("in tempo")
+            .expect("evento")
+    else {
+        panic!("atteso Connected");
+    };
+    assert_eq!(name, "PC-1");
+    out.send(SessionMsg::Release).await.unwrap();
+    assert!(matches!(
+        conn.recv().await.expect("release"),
+        SessionMsg::Release
+    ));
+}
+
+#[tokio::test]
+async fn client_receives_key_and_releases_on_release() {
+    let (client_id, host_id, _host_fp, client_fp) = pair_two_identities().await;
+    let (addr, mut events) = spawn_session_server(&host_id, client_fp).await;
+    let client_cfg =
+        crypto::client_tls_config(&client_id, &host_id.fingerprint()).expect("client config");
+    let mut conn = ClientConn::connect(addr, client_cfg, "PC-1")
+        .await
+        .expect("connect");
+    let HostEvent::Connected { out, .. } =
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("in tempo")
+            .expect("evento")
+    else {
+        panic!("atteso Connected");
+    };
+
+    // Pressione remota: il client la applica al proprio sink e allo stato dei tasti.
+    out.send(SessionMsg::Key { code: 30, value: 1 })
+        .await
+        .unwrap();
+    let mut sink = RecordSink::default();
+    let mut pressed = PressedKeys::default();
+    if let SessionMsg::Key { code, value } = conn.recv().await.expect("key") {
+        pressed.apply(code, value);
+        sink.key(code, value).unwrap();
+    } else {
+        panic!("atteso Key");
+    }
+    assert!(pressed.set().contains(&30));
+    assert_eq!(sink.0, vec![(30, 1)]);
+
+    // Release: rilascio di tutti i tasti premuti, una sola volta ciascuno.
+    out.send(SessionMsg::Release).await.unwrap();
+    assert!(matches!(
+        conn.recv().await.expect("release"),
+        SessionMsg::Release
+    ));
+    release_after_release_msg(&mut sink, pressed.set());
+    assert!(sink.0.contains(&(30, 0)), "il tasto premuto va rilasciato");
+    pressed.clear();
+    assert!(pressed.set().is_empty());
+}
+
+#[tokio::test]
+async fn focus_roundtrip() {
+    let (client_id, host_id, _host_fp, client_fp) = pair_two_identities().await;
+    let (addr, mut events) = spawn_session_server(&host_id, client_fp).await;
+    let client_cfg =
+        crypto::client_tls_config(&client_id, &host_id.fingerprint()).expect("client config");
+    let mut conn = ClientConn::connect(addr, client_cfg, "PC-1")
+        .await
+        .expect("connect");
+    let HostEvent::Connected { out, .. } =
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("in tempo")
+            .expect("evento")
+    else {
+        panic!("atteso Connected");
+    };
+
+    conn.send(&SessionMsg::FocusRequest)
+        .await
+        .expect("focus request");
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), events.recv()).await,
+        Ok(Some(HostEvent::FocusRequest { .. }))
+    ));
+    out.send(SessionMsg::FocusGranted).await.unwrap();
+    assert!(matches!(
+        conn.recv().await.expect("granted"),
+        SessionMsg::FocusGranted
+    ));
+}
