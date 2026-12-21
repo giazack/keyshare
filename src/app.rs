@@ -28,6 +28,14 @@ fn widget_visible_for(screen: &Screen) -> bool {
     matches!(screen, Screen::Widget)
 }
 
+/// Quando l'utente chiude la finestra del wizard con la X, si torna al
+/// quadratino invece di lasciare la schermata bloccata.
+fn apply_close_request(close_requested: bool, screen: &mut Screen) {
+    if close_requested {
+        *screen = Screen::Widget;
+    }
+}
+
 /// Rettangolo di un monitor in pixel fisici: usato per decidere se una
 /// posizione salvata è ancora visibile dopo un cambio di monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +424,12 @@ impl eframe::App for App {
                 .with_inner_size([520.0, 640.0])
                 .with_resizable(false);
             ctx.show_viewport_immediate(id, builder, |ui, _class| {
+                let close_requested = ui.input(|i| i.viewport().close_requested());
+                apply_close_request(close_requested, &mut this.screen);
+                if close_requested {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
                 // L'Ui del viewport è grezza: senza un pannello i controlli si
                 // accatastano in alto a sinistra senza margini né sfondo.
                 egui::CentralPanel::default().show(ui, |ui| {
@@ -441,6 +455,20 @@ mod tests {
         assert!(!widget_visible_for(&Screen::RoleChoice));
         assert!(!widget_visible_for(&Screen::ClientPair));
         assert!(widget_visible_for(&Screen::Widget));
+    }
+
+    #[test]
+    fn closing_settings_window_returns_to_widget() {
+        let mut s = Screen::Settings;
+        apply_close_request(false, &mut s);
+        assert_eq!(s, Screen::Settings);
+
+        apply_close_request(true, &mut s);
+        assert_eq!(s, Screen::Widget);
+
+        let mut s = Screen::RoleChoice;
+        apply_close_request(false, &mut s);
+        assert_eq!(s, Screen::RoleChoice);
     }
 
     #[test]
