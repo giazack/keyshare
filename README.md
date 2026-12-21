@@ -26,9 +26,9 @@ square on the host to type locally again.
 The square has a right-click menu: **Pair new PC**, **Paired PCs**, **Change keyboard**,
 **Exit**. It is draggable and remembers where you left it: on restart it returns to the
 same position (`~/.config/tastiera-wireless/widget-position.json`). If that position is
-no longer visible it falls back to the top-right corner. On Wayland the compositor does
-not guarantee "always on top" and may ignore the restored position: move the square with
-the mouse if needed.
+no longer visible it falls back to the top-right corner. On Wayland the app uses XWayland
+when available, so "always on top" and the restored position work; without XWayland the
+compositor may ignore them and you can move the square with the mouse.
 
 The interface is available in **English** and **Italian**. English is the default; open
 the square's right-click menu, then **Settings**, to choose the language. The choice is

@@ -26,9 +26,9 @@ appaiono su quel PC; clicchi di nuovo sull'host per tornare a scrivere in locale
 Il quadratino ha un menu con tasto destro: **Accoppia nuovo PC**, **PC accoppiati**,
 **Cambia tastiera**, **Esci**. È trascinabile e ricorda la posizione in cui lo lasci: al
 riavvio torna lì (`~/.config/tastiera-wireless/widget-position.json`). Se la posizione
-salvata non è più visibile, ricade in alto a destra. Su Wayland il "sempre in primo piano"
-non è garantito dal compositor e nemmeno il ripristino della posizione può essere
-rispettato: se serve, sposta il quadratino con il mouse.
+salvata non è più visibile, ricade in alto a destra. Su Wayland l'app usa XWayland quando
+disponibile, così "sempre in primo piano" e il ripristino della posizione funzionano; senza
+XWayland il compositor può ignorarli e il quadratino si sposta con il mouse.
 
 L'interfaccia è disponibile in **inglese** e **italiano**. L'inglese è la lingua predefinita:
 apri il menu tasto destro del quadratino, poi **Impostazioni**, per scegliere la lingua.

@@ -81,6 +81,8 @@ pub struct App {
     pending_position: Option<(WidgetPosition, Instant)>,
     /// Lingua scelta dall'utente, salvata in `language.json`.
     language: Language,
+    /// Livello "sempre in primo piano" riapplicato dopo il primo frame.
+    window_level_applied: bool,
 }
 
 impl App {
@@ -126,6 +128,7 @@ impl App {
             last_saved: saved_position,
             pending_position: None,
             language,
+            window_level_applied: false,
         }
     }
 
@@ -296,6 +299,7 @@ impl eframe::App for App {
         let Some(window) = frame.winit_window() else {
             return;
         };
+        let was_positioned = self.positioned;
 
         if !self.positioned {
             // Monitor correnti in pixel fisici, con il loro scale factor.
@@ -347,6 +351,15 @@ impl eframe::App for App {
                 }
             }
             self.positioned = true;
+        }
+
+        // Il livello richiesto alla creazione può essere ignorato prima del map
+        // (osservato con KWin/X11): lo riapplichiamo al frame successivo.
+        if was_positioned && !self.window_level_applied {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::AlwaysOnTop,
+            ));
+            self.window_level_applied = true;
         }
 
         // Sorveglianza posizione: salva dopo che il movimento si è fermato, non
