@@ -285,6 +285,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Trasparente: il viewport root ospita il quadratino (senza sfondo
+        // dietro gli angoli arrotondati) e il wizard disegna la propria
+        // finestra; evita il quadrato scuro residuo quando il wizard è aperto.
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let Some(window) = frame.winit_window() else {
             return;

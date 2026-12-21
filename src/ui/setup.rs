@@ -56,167 +56,237 @@ fn card(ui: &mut Ui, text: &str, sub: &str) -> bool {
     .clicked()
 }
 
-/// Schermata Impostazioni: stato reale di questo PC e azioni principali.
+/// Cornice di sezione: card bianca con bordo sottile e angoli arrotondati.
+fn card_box(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    egui::Frame::NONE
+        .fill(theme::CARD)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui);
+        });
+    ui.add_space(8.0);
+}
+
+/// Titoletto di sezione: piccolo, maiuscoletto visivo, tenue.
+fn section(ui: &mut Ui, text: &str) {
+    ui.colored_label(theme::MUTED, RichText::new(text).size(12.0).strong());
+    ui.add_space(2.0);
+}
+
+/// Pulsante d'azione principale (blu pieno, testo bianco).
+fn primary_button(ui: &mut Ui, text: &str) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(egui::Color32::WHITE).strong())
+            .fill(theme::ACCENT)
+            .stroke(egui::Stroke::new(1.0, theme::ACCENT)),
+    )
+    .clicked()
+}
+
+/// Pallino colorato di stato (sostituisce i glifi ●/○ non sempre disponibili).
+fn status_dot(ui: &mut Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, color);
+}
+
+/// Schermata Impostazioni: stato reale di questo PC, sezioni ordinate e azioni.
 fn settings(ui: &mut Ui, model: &SetupModel, lang: Language) -> Option<SetupAction> {
     let s = i18n::strings(lang);
-    title(ui, s.settings);
     let mut action = None;
 
-    match model.role {
-        Some(Role::Host) => {
-            ui.colored_label(theme::TEXT, RichText::new(s.host_shares).strong());
-            ui.add_space(6.0);
-            match &model.shared_keyboard {
-                Some(kb) => {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            theme::TEXT,
-                            s.keyboard_configured.replace("{}", &kb.name),
+    title(ui, s.settings);
+
+    // Footer sempre visibile: il contenuto scorre nello spazio rimanente.
+    let content_height = (ui.available_height() - 46.0).max(160.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .max_height(content_height)
+        .show(ui, |ui| {
+            match model.role {
+                Some(Role::Host) => {
+                    card_box(ui, |ui| {
+                        section(ui, s.host_shares);
+                        match &model.shared_keyboard {
+                            Some(kb) => {
+                                ui.label(RichText::new(&kb.name).strong().color(theme::TEXT));
+                                let (colore, stato) = if model.host_keyboard_found {
+                                    (theme::ACTIVE, s.detected)
+                                } else {
+                                    (theme::DANGER, s.not_detected)
+                                };
+                                ui.horizontal(|ui| {
+                                    status_dot(ui, colore);
+                                    ui.colored_label(colore, stato);
+                                });
+                            }
+                            None => {
+                                ui.colored_label(theme::MUTED, s.no_keyboard);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        if ui.button(s.change_keyboard).clicked() {
+                            action = Some(SetupAction::OpenKeyboardChoice);
+                        }
+                    });
+
+                    card_box(ui, |ui| {
+                        section(
+                            ui,
+                            &s.connected_clients
+                                .replace("{}", &model.connected_clients.len().to_string()),
                         );
-                    });
-                    let (colore, stato) = if model.host_keyboard_found {
-                        (theme::ACTIVE, s.detected)
-                    } else {
-                        (theme::DANGER, s.not_detected)
-                    };
-                    ui.colored_label(colore, stato);
-                }
-                None => muted(ui, s.no_keyboard),
-            }
-            ui.add_space(6.0);
-            if ui.button(s.change_keyboard).clicked() {
-                action = Some(SetupAction::OpenKeyboardChoice);
-            }
-
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.colored_label(
-                theme::TEXT,
-                RichText::new(
-                    s.connected_clients
-                        .replace("{}", &model.connected_clients.len().to_string()),
-                )
-                .strong(),
-            );
-            if model.connected_clients.is_empty() {
-                muted(ui, s.no_clients);
-            } else {
-                for (i, name) in model.connected_clients.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(theme::ACTIVE, "●");
-                        ui.colored_label(theme::TEXT, name.clone());
-                        if model.focus_client.as_deref() == Some(name.as_str()) {
-                            ui.colored_label(theme::REMOTE, s.using_keyboard);
-                        }
-                        if let Some(fp) = model.connected_fps.get(i)
-                            && ui.button("🗑").on_hover_text(s.remove_client).clicked()
-                        {
-                            action = Some(SetupAction::RemoveClient(fp.clone()));
+                        if model.connected_clients.is_empty() {
+                            ui.colored_label(theme::MUTED, s.no_clients);
+                        } else {
+                            for (i, name) in model.connected_clients.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    status_dot(ui, theme::ACTIVE);
+                                    ui.label(RichText::new(name).color(theme::TEXT));
+                                    if model.focus_client.as_deref() == Some(name.as_str()) {
+                                        ui.label(
+                                            RichText::new(s.using_keyboard).color(theme::REMOTE),
+                                        );
+                                    }
+                                    if let Some(fp) = model.connected_fps.get(i) {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .button(s.remove)
+                                                    .on_hover_text(s.remove_client)
+                                                    .clicked()
+                                                {
+                                                    action =
+                                                        Some(SetupAction::RemoveClient(fp.clone()));
+                                                }
+                                            },
+                                        );
+                                    }
+                                });
+                            }
                         }
                     });
+
+                    card_box(ui, |ui| {
+                        section(
+                            ui,
+                            &s.paired_clients
+                                .replace("{}", &model.paired_clients.len().to_string()),
+                        );
+                        if model.paired_clients.is_empty() {
+                            ui.colored_label(theme::MUTED, s.no_paired);
+                        }
+                        for client in model.paired_clients.clone() {
+                            // Confronto per fingerprint: il nome può cambiare tra un avvio e l'altro.
+                            let online = model
+                                .connected_fps
+                                .iter()
+                                .any(|fp| fp == &client.fingerprint);
+                            ui.horizontal(|ui| {
+                                let (colore, stato) = if online {
+                                    (theme::ACTIVE, s.online)
+                                } else {
+                                    (theme::INACTIVE, s.offline)
+                                };
+                                status_dot(ui, colore);
+                                ui.colored_label(colore, stato);
+                                ui.label(RichText::new(&client.name).color(theme::TEXT));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .button(s.remove)
+                                            .on_hover_text(s.remove_paired)
+                                            .clicked()
+                                        {
+                                            action =
+                                                Some(SetupAction::RemoveClient(client.fingerprint));
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        ui.add_space(8.0);
+                        if primary_button(ui, s.pair_new) {
+                            action = Some(SetupAction::OpenHostPairing);
+                        }
+                    });
+                }
+                Some(Role::Client) => {
+                    card_box(ui, |ui| {
+                        section(ui, s.client_receives);
+                        let host = model.host_name.clone().unwrap_or_else(|| "host".into());
+                        ui.label(
+                            RichText::new(s.host_configured.replace("{host}", &host))
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        let (colore, stato) = if model.client_active {
+                            (theme::ACTIVE, s.client_using)
+                        } else if model.client_online {
+                            (theme::ACTIVE, s.client_online)
+                        } else {
+                            (theme::INACTIVE, s.client_offline)
+                        };
+                        ui.horizontal(|ui| {
+                            status_dot(ui, colore);
+                            ui.colored_label(colore, stato);
+                        });
+                        ui.add_space(8.0);
+                        if ui.button(s.reconfigure_host).clicked() {
+                            action = Some(SetupAction::OpenClientPair);
+                        }
+                    });
+                }
+                None => {
+                    card_box(ui, |ui| {
+                        ui.colored_label(theme::MUTED, s.no_config);
+                        ui.add_space(8.0);
+                        if primary_button(ui, s.configure) {
+                            action = Some(SetupAction::ChangeRole);
+                        }
+                    });
                 }
             }
 
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.colored_label(
-                theme::TEXT,
-                RichText::new(
-                    s.paired_clients
-                        .replace("{}", &model.paired_clients.len().to_string()),
-                )
-                .strong(),
-            );
-            if model.paired_clients.is_empty() {
-                muted(ui, s.no_paired);
-            }
-            for client in model.paired_clients.clone() {
-                // Confronto per fingerprint: il nome può cambiare tra un avvio e l'altro.
-                let online = model
-                    .connected_fps
-                    .iter()
-                    .any(|fp| fp == &client.fingerprint);
+            card_box(ui, |ui| {
+                section(ui, s.language);
                 ui.horizontal(|ui| {
-                    if online {
-                        ui.colored_label(theme::ACTIVE, s.online);
-                    } else {
-                        ui.colored_label(theme::INACTIVE, s.offline);
+                    if ui
+                        .selectable_label(lang == Language::En, "English")
+                        .clicked()
+                    {
+                        action = Some(SetupAction::SetLanguage(Language::En));
                     }
-                    ui.colored_label(theme::TEXT, client.name.clone());
-                    if ui.button("🗑").on_hover_text(s.remove_paired).clicked() {
-                        action = Some(SetupAction::RemoveClient(client.fingerprint));
+                    if ui
+                        .selectable_label(lang == Language::It, "Italiano")
+                        .clicked()
+                    {
+                        action = Some(SetupAction::SetLanguage(Language::It));
                     }
                 });
-            }
-            ui.add_space(8.0);
-            if ui.button(s.pair_new).clicked() {
-                action = Some(SetupAction::OpenHostPairing);
-            }
-            ui.add_space(12.0);
-            if ui.button(s.change_role).clicked() {
-                action = Some(SetupAction::ChangeRole);
-            }
-        }
-        Some(Role::Client) => {
-            ui.colored_label(theme::TEXT, RichText::new(s.client_receives).strong());
-            ui.add_space(6.0);
-            let host = model.host_name.clone().unwrap_or_else(|| "host".into());
-            ui.colored_label(theme::TEXT, s.host_configured.replace("{host}", &host));
-            let (colore, stato) = if model.client_active {
-                (theme::ACTIVE, s.client_using)
-            } else if model.client_online {
-                (theme::ACTIVE, s.client_online)
-            } else {
-                (theme::INACTIVE, s.client_offline)
-            };
-            ui.colored_label(colore, stato);
-            ui.add_space(8.0);
-            if ui.button(s.reconfigure_host).clicked() {
-                action = Some(SetupAction::OpenClientPair);
-            }
-            ui.add_space(12.0);
-            if ui.button(s.change_role).clicked() {
-                action = Some(SetupAction::ChangeRole);
-            }
-        }
-        None => {
-            muted(ui, s.no_config);
-            if ui.button(s.configure).clicked() {
-                action = Some(SetupAction::ChangeRole);
-            }
-        }
-    }
+            });
+        });
 
-    ui.add_space(12.0);
     ui.separator();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.colored_label(theme::MUTED, s.language);
-        if ui
-            .selectable_label(lang == Language::En, "English")
-            .clicked()
-        {
-            action = Some(SetupAction::SetLanguage(Language::En));
+        if model.role.is_some() && ui.button(s.change_role).clicked() {
+            action = Some(SetupAction::ChangeRole);
         }
-        if ui
-            .selectable_label(lang == Language::It, "Italiano")
-            .clicked()
-        {
-            action = Some(SetupAction::SetLanguage(Language::It));
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_button(ui, s.close) {
+                action = Some(SetupAction::Quit);
+            }
+            if ui.button(s.quit_app).clicked() {
+                action = Some(SetupAction::QuitApp);
+            }
+        });
     });
 
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        if ui.button(s.close).clicked() {
-            action = Some(SetupAction::Quit);
-        }
-        if ui.button(s.quit_app).clicked() {
-            action = Some(SetupAction::QuitApp);
-        }
-    });
     action
 }
 
