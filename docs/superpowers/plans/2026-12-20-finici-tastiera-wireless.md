@@ -4,7 +4,7 @@
 
 **Goal:** Rendere avviabile e utilizzabile l'app Rust Linux che condivide la tastiera fisica di un PC con gli altri PC della LAN tramite quadratino cliccabile e codice di accoppiamento monouso a 6 cifre.
 
-**Architecture:** Si completa il progetto esistente in `/home/gianni/APPLICAZIONI/TASTIERA WIRELESS2`: si riparano i difetti del backend bozzetto (task 12), poi si implementano UI e widget (task 13/14 del piano originale) e infine installer/docs (task 15). La libreria di crittografia/rete (task 1-11) resta invariata. Host = PC con tastiera fisica (evdev grab → TLS 1.3 pinned → client); client = PC ricevitore che inietta con uinput.
+**Architecture:** Si completa il progetto esistente in `<workspace>`: si riparano i difetti del backend bozzetto (task 12), poi si implementano UI e widget (task 13/14 del piano originale) e infine installer/docs (task 15). La libreria di crittografia/rete (task 1-11) resta invariata. Host = PC con tastiera fisica (evdev grab → TLS 1.3 pinned → client); client = PC ricevitore che inietta con uinput.
 
 **Tech Stack:** Rust 2024, eframe/egui 0.35, tokio, evdev, rustls+rcgen (provider `ring`), SPAKE2, postcard, tracing.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Solo Linux, desktop X11/Wayland; tutto il codice resta sul 11, build/test su `jan` 192.168.1.122 con `CARGO_TARGET_DIR=~/.cache/compila/tastierawireless` e mount `~/mnt/11/tw2`.
+- Solo Linux, desktop X11/Wayland; tutto il codice resta sulla macchina di sviluppo, build/test su `<build-host>` <build-host-ip> con `CARGO_TARGET_DIR=~/.cache/compila/tastierawireless` e mount `~/mnt/<dev-host>/tw2`.
 - Porte: UDP discovery `47820`, TCP sessione TLS `47821`, TCP pairing `47822`.
 - Codice pairing: 6 cifre, monouso, TTL 120 s, max 5 tentativi; mai nei log.
 - Sicurezza invariata: SPAKE2 + TLS 1.3 mutuo con certificati pinnati per fingerprint SHA-256, nessun fallback; config `0700`/`0600`; nessun segreto nei log.

@@ -19,7 +19,7 @@
 - Lingua di default: **`Language::En`**; valori serializzati `"en"` / `"it"`.
 - File `language.json`: stessa politica di `widget-position.json` — dir 0700, file 0600, tmp+rename atomico, cap 4096 byte, errori solo `warn!`, mai panic.
 - Documentazione utente: `README.md` in inglese, `README.it.md` in italiano, con link reciproci; documenti interni non tradotti.
-- Build/test su jan con `CARGO_TARGET_DIR=~/.cache/compila/tastierawireless`, mount `~/mnt/11/tastierawireless` (convenzione `compila-122`).
+- Build/test su jan con `CARGO_TARGET_DIR=~/.cache/compila/tastierawireless`, mount `~/mnt/<dev-host>/tastierawireless` (convenzione `compila-122`).
 - A fine piano: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` verdi.
 
 ## Review Focus
@@ -121,7 +121,7 @@ fn language_serialization_is_lowercase() {
 
 - [ ] **Step 2: Verificare che falliscano**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test language'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test language'`
 Expected: FAIL — `Language` e le funzioni non esistono.
 
 - [ ] **Step 3: Implementare il tipo e le funzioni in `src/config.rs`**
@@ -130,7 +130,7 @@ Dettagli fissati: `const MAX_LANGUAGE_BYTES: u64 = 4096;` e `const LANGUAGE_FILE
 
 - [ ] **Step 4: Verificare test nuovi e regressione**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test language && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test config'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test language && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test config'`
 Expected: PASS (nuovi test + config esistenti).
 
 - [ ] **Step 5: Commit**
@@ -191,7 +191,7 @@ mod tests {
 
 - [ ] **Step 2: Verificare che falliscano**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test anchor_translations'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test anchor_translations'`
 Expected: FAIL — `strings`, `Strings` non esistono.
 
 - [ ] **Step 3: Creare `src/ui/i18n.rs` con le due tabelle**
@@ -200,7 +200,7 @@ Expected: FAIL — `strings`, `Strings` non esistono.
 
 - [ ] **Step 4: Verificare**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test anchor_translations && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test translations_have_same_placeholders'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test anchor_translations && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test translations_have_same_placeholders'`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -241,7 +241,7 @@ Aggiornare il test esistente `tooltip_is_static_text` passando `Language::En` a 
 
 - [ ] **Step 2: Verificare che fallisca**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test status_tooltip_uses_selected_language'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test status_tooltip_uses_selected_language'`
 Expected: FAIL — `status_tooltip` non accetta ancora la lingua.
 
 - [ ] **Step 3: Aggiornare firme e chiamate**
@@ -254,7 +254,7 @@ Expected: FAIL — `status_tooltip` non accetta ancora la lingua.
 
 - [ ] **Step 4: Verificare build e test**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test ui && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo build'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test ui && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo build'`
 Expected: PASS. Controllo aggiuntivo: `grep -nE '"[A-Z][a-z]+ '` su `src/ui/` non deve mostrare stringhe UI italiane fuori da `i18n.rs` (i commenti non contano).
 
 - [ ] **Step 5: Commit**
@@ -292,7 +292,7 @@ Se `SPAKE_ID`/`CERT_NAME` non sono `pub(crate)`, renderli tali senza cambiarne i
 
 - [ ] **Step 2: Verificare che fallisca**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test compatibility_identifiers_unchanged'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test compatibility_identifiers_unchanged'`
 Expected: FAIL — visibilità o test mancante.
 
 - [ ] **Step 3: Implementare il rename nel codice Rust**
@@ -314,7 +314,7 @@ Expected: FAIL — visibilità o test mancante.
 
 - [ ] **Step 6: Verificare il test e l'intera suite**
 
-Run: `ssh jan 'cd ~/mnt/11/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test compatibility_identifiers_unchanged'`
+Run: `ssh <build-host> 'cd ~/mnt/<dev-host>/tastierawireless && CARGO_TARGET_DIR=~/.cache/compila/tastierawireless cargo test compatibility_identifiers_unchanged'`
 Expected: PASS.
 Poi: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` — tutti PASS.
 
