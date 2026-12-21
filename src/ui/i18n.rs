@@ -11,6 +11,7 @@ use crate::config::Language;
 /// con `format!` nei punti di uso.
 pub struct Strings {
     pub settings: &'static str,
+    pub language: &'static str,
     pub host_shares: &'static str,
     pub keyboard_configured: &'static str,
     pub detected: &'static str,
@@ -83,6 +84,7 @@ pub struct Strings {
 
 static EN: Strings = Strings {
     settings: "Settings",
+    language: "Language",
     host_shares: "This PC shares the keyboard",
     keyboard_configured: "Configured keyboard: {}",
     detected: "● detected",
@@ -155,6 +157,7 @@ static EN: Strings = Strings {
 
 static IT: Strings = Strings {
     settings: "Impostazioni",
+    language: "Lingua",
     host_shares: "Questo PC condivide la tastiera",
     keyboard_configured: "Tastiera configurata: {}",
     detected: "● rilevata",

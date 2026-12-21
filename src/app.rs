@@ -11,9 +11,11 @@ use eframe::egui;
 
 use crate::backend::{Backend, BackendEvent, StatusSnapshot, UiCommand};
 use crate::config::{
-    Config, Role, WidgetPosition, load_config, load_widget_position, save_widget_position,
+    Config, Language, Role, WidgetPosition, load_config, load_language, load_widget_position,
+    save_language, save_widget_position,
 };
 use crate::devices::list_keyboards;
+use crate::ui::i18n;
 use crate::ui::widget::WidgetAction;
 use crate::ui::{Screen, SetupAction, SetupModel, setup, theme, widget};
 use tracing::warn;
@@ -77,6 +79,8 @@ pub struct App {
     last_saved: Option<WidgetPosition>,
     /// Cambio in attesa di debounce: (posizione, istante dell'ultimo cambio).
     pending_position: Option<(WidgetPosition, Instant)>,
+    /// Lingua scelta dall'utente, salvata in `language.json`.
+    language: Language,
 }
 
 impl App {
@@ -88,6 +92,7 @@ impl App {
 
         let config = load_config().unwrap_or_default();
         let saved_position = load_widget_position();
+        let language = load_language();
         let role = config.role;
         let screen = match &role {
             None => Screen::RoleChoice,
@@ -120,6 +125,7 @@ impl App {
             saved_position,
             last_saved: saved_position,
             pending_position: None,
+            language,
         }
     }
 
@@ -257,6 +263,12 @@ impl App {
                 // Chiudere il viewport root termina eframe e tutte le finestre.
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
+            SetupAction::SetLanguage(lang) => {
+                self.language = lang;
+                if let Err(e) = save_language(lang) {
+                    warn!(%e, "lingua non salvata");
+                }
+            }
         }
     }
 
@@ -377,21 +389,24 @@ impl eframe::App for App {
 
         if !show_widget {
             let id = egui::ViewportId::from_hash_of("tastiera-wireless-setup");
+            let this = &mut *self;
+            let title = i18n::strings(this.language).settings_title.to_string();
             let builder = egui::ViewportBuilder::default()
-                .with_title("Configurazione Tastiera Wireless")
+                .with_title(title)
                 .with_inner_size([520.0, 640.0])
                 .with_resizable(false);
-            let this = &mut *self;
             ctx.show_viewport_immediate(id, builder, |ui, _class| {
                 // L'Ui del viewport è grezza: senza un pannello i controlli si
                 // accatastano in alto a sinistra senza margini né sfondo.
                 egui::CentralPanel::default().show(ui, |ui| {
-                    if let Some(action) = setup::show(ui, &mut this.screen, &mut this.model) {
+                    if let Some(action) =
+                        setup::show(ui, &mut this.screen, &mut this.model, this.language)
+                    {
                         this.handle_setup_action(action, ui.ctx());
                     }
                 });
             });
-        } else if show_widget && let Some(action) = widget::show(ui, &self.status) {
+        } else if show_widget && let Some(action) = widget::show(ui, &self.status, self.language) {
             self.handle_widget_action(action, &ctx);
         }
     }

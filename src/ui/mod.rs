@@ -8,7 +8,7 @@ pub mod widget;
 use egui::Color32;
 
 use crate::backend::{HostCandidate, StatusSnapshot};
-use crate::config::{Role, SavedDevice};
+use crate::config::{Language, Role, SavedDevice};
 use crate::devices::KeyboardInfo;
 
 /// Schermata mostrata dal wizard (o il quadratino).
@@ -69,6 +69,8 @@ pub enum SetupAction {
     OpenHostPairing,
     /// Dalle impostazioni: apre la schermata di pairing client.
     OpenClientPair,
+    /// Cambia la lingua dell'interfaccia (salvata da `App`).
+    SetLanguage(Language),
 }
 
 /// Modello del wizard: stato che la UI leggiuca e aggiorna dagli eventi backend.
@@ -140,17 +142,17 @@ pub fn status_widget_color(status: &StatusSnapshot) -> Color32 {
     }
 }
 
-/// Testo del tooltip del quadratino (italiano, senza dati sensibili).
-pub fn status_tooltip(status: &StatusSnapshot) -> &'static str {
+/// Testo del tooltip del quadratino nella lingua scelta (senza dati sensibili).
+pub fn status_tooltip(status: &StatusSnapshot, lang: Language) -> &'static str {
+    let s = i18n::strings(lang);
     match status {
-        StatusSnapshot::Unconfigured => "Non configurato",
-        StatusSnapshot::HostWaitingDevice => "Tastiera non trovata",
-        StatusSnapshot::HostLocal => "Scrive qui",
-        StatusSnapshot::HostRemote { .. } => "Attiva su: PC remoto",
-        StatusSnapshot::ClientConnecting => "In attesa",
-        StatusSnapshot::ClientIdle { .. } => "In attesa",
-        StatusSnapshot::ClientActive => "Scrive su: PC remoto",
-        StatusSnapshot::ClientError(_) => "Non connesso",
+        StatusSnapshot::Unconfigured => s.st_unconfigured,
+        StatusSnapshot::HostWaitingDevice => s.st_keyboard_missing,
+        StatusSnapshot::HostLocal => s.st_host_local,
+        StatusSnapshot::HostRemote { .. } => s.st_host_remote,
+        StatusSnapshot::ClientConnecting | StatusSnapshot::ClientIdle { .. } => s.st_waiting,
+        StatusSnapshot::ClientActive => s.st_client_active,
+        StatusSnapshot::ClientError(_) => s.st_error,
     }
 }
 
@@ -211,9 +213,25 @@ mod tests {
 
     #[test]
     fn tooltip_is_static_text() {
-        assert!(!status_tooltip(&StatusSnapshot::HostLocal).is_empty());
+        assert!(!status_tooltip(&StatusSnapshot::HostLocal, Language::En).is_empty());
         assert!(
-            !status_tooltip(&StatusSnapshot::ClientError("dettaglio".into())).contains("dettaglio")
+            !status_tooltip(
+                &StatusSnapshot::ClientError("dettaglio".into()),
+                Language::En
+            )
+            .contains("dettaglio")
+        );
+    }
+
+    #[test]
+    fn status_tooltip_uses_selected_language() {
+        assert_eq!(
+            status_tooltip(&StatusSnapshot::HostLocal, Language::En),
+            "Typing here"
+        );
+        assert_eq!(
+            status_tooltip(&StatusSnapshot::HostLocal, Language::It),
+            "Scrive qui"
         );
     }
 }

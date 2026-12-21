@@ -9,20 +9,26 @@ use std::net::SocketAddr;
 use egui::{Align, RichText, Ui};
 
 use crate::backend::{HostCandidate, PAIRING_PORT, StatusSnapshot};
-use crate::config::{Role, SavedDevice};
+use crate::config::{Language, Role, SavedDevice};
 use crate::ui::{
-    Screen, SetupAction, SetupModel, format_countdown, is_valid_code, status_widget_color, theme,
+    Screen, SetupAction, SetupModel, format_countdown, i18n, is_valid_code, status_widget_color,
+    theme,
 };
 
 /// Mostra la schermata corrente e restituisce l'azione scelta (None = niente).
-pub fn show(ui: &mut Ui, screen: &mut Screen, model: &mut SetupModel) -> Option<SetupAction> {
+pub fn show(
+    ui: &mut Ui,
+    screen: &mut Screen,
+    model: &mut SetupModel,
+    lang: Language,
+) -> Option<SetupAction> {
     match screen {
-        Screen::Settings => settings(ui, model),
-        Screen::RoleChoice => role_choice(ui),
-        Screen::KeyboardChoice => keyboard_choice(ui, model),
-        Screen::HostPairing => host_pairing(ui, model),
-        Screen::HostManage => host_manage(ui, model),
-        Screen::ClientPair => client_pair(ui, model),
+        Screen::Settings => settings(ui, model, lang),
+        Screen::RoleChoice => role_choice(ui, lang),
+        Screen::KeyboardChoice => keyboard_choice(ui, model, lang),
+        Screen::HostPairing => host_pairing(ui, model, lang),
+        Screen::HostManage => host_manage(ui, model, lang),
+        Screen::ClientPair => client_pair(ui, model, lang),
         Screen::Widget => None,
     }
 }
@@ -51,33 +57,34 @@ fn card(ui: &mut Ui, text: &str, sub: &str) -> bool {
 }
 
 /// Schermata Impostazioni: stato reale di questo PC e azioni principali.
-fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
-    title(ui, "Impostazioni");
+fn settings(ui: &mut Ui, model: &SetupModel, lang: Language) -> Option<SetupAction> {
+    let s = i18n::strings(lang);
+    title(ui, s.settings);
     let mut action = None;
 
     match model.role {
         Some(Role::Host) => {
-            ui.colored_label(
-                theme::TEXT,
-                RichText::new("Questo PC condivide la tastiera").strong(),
-            );
+            ui.colored_label(theme::TEXT, RichText::new(s.host_shares).strong());
             ui.add_space(6.0);
             match &model.shared_keyboard {
                 Some(kb) => {
                     ui.horizontal(|ui| {
-                        ui.colored_label(theme::TEXT, format!("Tastiera configurata: {}", kb.name));
+                        ui.colored_label(
+                            theme::TEXT,
+                            s.keyboard_configured.replace("{}", &kb.name),
+                        );
                     });
                     let (colore, stato) = if model.host_keyboard_found {
-                        (theme::ACTIVE, "● rilevata")
+                        (theme::ACTIVE, s.detected)
                     } else {
-                        (theme::DANGER, "○ non trovata (collega la tastiera)")
+                        (theme::DANGER, s.not_detected)
                     };
                     ui.colored_label(colore, stato);
                 }
-                None => muted(ui, "Nessuna tastiera configurata."),
+                None => muted(ui, s.no_keyboard),
             }
             ui.add_space(6.0);
-            if ui.button("Cambia tastiera").clicked() {
+            if ui.button(s.change_keyboard).clicked() {
                 action = Some(SetupAction::OpenKeyboardChoice);
             }
 
@@ -87,26 +94,24 @@ fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
             ui.colored_label(
                 theme::TEXT,
                 RichText::new(format!(
-                    "Client connessi ({})",
-                    model.connected_clients.len()
+                    "{}",
+                    s.connected_clients
+                        .replace("{}", &model.connected_clients.len().to_string())
                 ))
                 .strong(),
             );
             if model.connected_clients.is_empty() {
-                muted(ui, "Nessun client collegato.");
+                muted(ui, s.no_clients);
             } else {
                 for (i, name) in model.connected_clients.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.colored_label(theme::ACTIVE, "●");
                         ui.colored_label(theme::TEXT, name.clone());
                         if model.focus_client.as_deref() == Some(name.as_str()) {
-                            ui.colored_label(theme::REMOTE, "sta usando la tastiera");
+                            ui.colored_label(theme::REMOTE, s.using_keyboard);
                         }
                         if let Some(fp) = model.connected_fps.get(i)
-                            && ui
-                                .button("🗑")
-                                .on_hover_text("Rimuovi questo client")
-                                .clicked()
+                            && ui.button("🗑").on_hover_text(s.remove_client).clicked()
                         {
                             action = Some(SetupAction::RemoveClient(fp.clone()));
                         }
@@ -119,10 +124,15 @@ fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
             ui.add_space(4.0);
             ui.colored_label(
                 theme::TEXT,
-                RichText::new(format!("PC accoppiati ({})", model.paired_clients.len())).strong(),
+                RichText::new(format!(
+                    "{}",
+                    s.paired_clients
+                        .replace("{}", &model.paired_clients.len().to_string())
+                ))
+                .strong(),
             );
             if model.paired_clients.is_empty() {
-                muted(ui, "Nessun PC accoppiato.");
+                muted(ui, s.no_paired);
             }
             for client in model.paired_clients.clone() {
                 // Confronto per fingerprint: il nome può cambiare tra un avvio e l'altro.
@@ -132,113 +142,116 @@ fn settings(ui: &mut Ui, model: &SetupModel) -> Option<SetupAction> {
                     .any(|fp| fp == &client.fingerprint);
                 ui.horizontal(|ui| {
                     if online {
-                        ui.colored_label(theme::ACTIVE, "● connesso");
+                        ui.colored_label(theme::ACTIVE, s.online);
                     } else {
-                        ui.colored_label(theme::INACTIVE, "○ non connesso");
+                        ui.colored_label(theme::INACTIVE, s.offline);
                     }
                     ui.colored_label(theme::TEXT, client.name.clone());
-                    if ui
-                        .button("🗑")
-                        .on_hover_text("Rimuovi questo PC accoppiato")
-                        .clicked()
-                    {
+                    if ui.button("🗑").on_hover_text(s.remove_paired).clicked() {
                         action = Some(SetupAction::RemoveClient(client.fingerprint));
                     }
                 });
             }
             ui.add_space(8.0);
-            if ui.button("Accoppia nuovo PC").clicked() {
+            if ui.button(s.pair_new).clicked() {
                 action = Some(SetupAction::OpenHostPairing);
             }
             ui.add_space(12.0);
-            if ui.button("Cambia ruolo").clicked() {
+            if ui.button(s.change_role).clicked() {
                 action = Some(SetupAction::ChangeRole);
             }
         }
         Some(Role::Client) => {
-            ui.colored_label(
-                theme::TEXT,
-                RichText::new("Questo PC riceve la tastiera").strong(),
-            );
+            ui.colored_label(theme::TEXT, RichText::new(s.client_receives).strong());
             ui.add_space(6.0);
             let host = model.host_name.clone().unwrap_or_else(|| "host".into());
-            ui.colored_label(theme::TEXT, format!("Host configurato: {host}"));
+            ui.colored_label(theme::TEXT, s.host_configured.replace("{host}", &host));
             let (colore, stato) = if model.client_active {
-                (theme::ACTIVE, "● collegato — sta usando la tastiera")
+                (theme::ACTIVE, s.client_using)
             } else if model.client_online {
-                (theme::ACTIVE, "● collegato")
+                (theme::ACTIVE, s.client_online)
             } else {
-                (
-                    theme::INACTIVE,
-                    "○ non collegato (riconnessione automatica)",
-                )
+                (theme::INACTIVE, s.client_offline)
             };
             ui.colored_label(colore, stato);
             ui.add_space(8.0);
-            if ui.button("Riconfigura host").clicked() {
+            if ui.button(s.reconfigure_host).clicked() {
                 action = Some(SetupAction::OpenClientPair);
             }
             ui.add_space(12.0);
-            if ui.button("Cambia ruolo").clicked() {
+            if ui.button(s.change_role).clicked() {
                 action = Some(SetupAction::ChangeRole);
             }
         }
         None => {
-            muted(ui, "Nessuna configurazione salvata.");
-            if ui.button("Configura").clicked() {
+            muted(ui, s.no_config);
+            if ui.button(s.configure).clicked() {
                 action = Some(SetupAction::ChangeRole);
             }
         }
     }
 
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.colored_label(theme::MUTED, s.language);
+        if ui
+            .selectable_label(lang == Language::En, "English")
+            .clicked()
+        {
+            action = Some(SetupAction::SetLanguage(Language::En));
+        }
+        if ui
+            .selectable_label(lang == Language::It, "Italiano")
+            .clicked()
+        {
+            action = Some(SetupAction::SetLanguage(Language::It));
+        }
+    });
+
     ui.add_space(16.0);
     ui.horizontal(|ui| {
-        if ui.button("Chiudi").clicked() {
+        if ui.button(s.close).clicked() {
             action = Some(SetupAction::Quit);
         }
-        if ui.button("Esci app").clicked() {
+        if ui.button(s.quit_app).clicked() {
             action = Some(SetupAction::QuitApp);
         }
     });
     action
 }
 
-fn role_choice(ui: &mut Ui) -> Option<SetupAction> {
-    title(ui, "Da dove vuoi condividere la tastiera?");
+fn role_choice(ui: &mut Ui, lang: Language) -> Option<SetupAction> {
+    let s = i18n::strings(lang);
+    title(ui, s.role_question);
     ui.add_space(12.0);
     let mut action = None;
-    if card(
-        ui,
-        "Questo PC ha la tastiera",
-        "La tastiera Bluetooth resta su questo PC e viene condivisa.",
-    ) {
+    if card(ui, s.choose_host, s.host_desc) {
         action = Some(SetupAction::ChooseHost);
     }
     ui.add_space(8.0);
-    if card(
-        ui,
-        "Questo PC la riceve",
-        "Usi la tastiera di un altro PC di questa rete.",
-    ) {
+    if card(ui, s.choose_client, s.client_desc) {
         action = Some(SetupAction::ChooseClient);
     }
     ui.add_space(16.0);
     ui.horizontal(|ui| {
-        if ui.button("Chiudi").clicked() {
+        if ui.button(s.close).clicked() {
             action = Some(SetupAction::Quit);
         }
-        if ui.button("Esci app").clicked() {
+        if ui.button(s.quit_app).clicked() {
             action = Some(SetupAction::QuitApp);
         }
     });
     action
 }
 
-fn keyboard_choice(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
-    title(ui, "Quale tastiera vuoi condividere?");
+fn keyboard_choice(ui: &mut Ui, model: &mut SetupModel, lang: Language) -> Option<SetupAction> {
+    let s = i18n::strings(lang);
+    title(ui, s.keyboard_question);
     ui.add_space(8.0);
     if model.keyboards.is_empty() {
-        muted(ui, "Nessuna tastiera rilevata: collegala o premi Aggiorna.");
+        muted(ui, s.no_keyboards);
     }
     let mut action = None;
     for kb in model.keyboards.clone() {
@@ -249,9 +262,9 @@ fn keyboard_choice(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
         };
         let selected = model.selected.as_ref() == Some(&saved);
         let badge = if kb.vendor != 0 {
-            "Bluetooth/USB"
+            s.bluetooth_usb
         } else {
-            "USB"
+            s.usb
         };
         ui.horizontal(|ui| {
             let label = RichText::new(format!("{}  ·  {}", kb.name, badge)).color(if selected {
@@ -267,26 +280,30 @@ fn keyboard_choice(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        if ui.button("Aggiorna").clicked() {
+        if ui.button(s.refresh).clicked() {
             action = Some(SetupAction::Refresh);
         }
         ui.add_enabled_ui(model.selected.is_some(), |ui| {
-            if ui.button(RichText::new("Continua").strong()).clicked() {
+            if ui
+                .button(RichText::new(s.continue_button).strong())
+                .clicked()
+            {
                 action = Some(SetupAction::Continue);
             }
         });
-        if ui.button("Indietro").clicked() {
+        if ui.button(s.back).clicked() {
             action = Some(SetupAction::Back);
         }
     });
     action
 }
 
-fn host_pairing(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
+fn host_pairing(ui: &mut Ui, model: &mut SetupModel, lang: Language) -> Option<SetupAction> {
+    let s = i18n::strings(lang);
     let mut action = None;
     match model.code.as_ref() {
         Some(code) => {
-            title(ui, "Accoppia un altro PC");
+            title(ui, s.pair_another);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
@@ -295,21 +312,22 @@ fn host_pairing(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
             ui.add_space(6.0);
             muted(
                 ui,
-                &format!("Valido per {}", format_countdown(model.code_remaining_secs)),
+                &s.valid_for
+                    .replace("{}", &format_countdown(model.code_remaining_secs)),
             );
-            muted(ui, "Sull'altro PC apri l'app e inserisci questo codice.");
+            muted(ui, s.code_hint);
             ui.add_space(12.0);
-            if ui.button("Annulla").clicked() {
+            if ui.button(s.cancel).clicked() {
                 action = Some(SetupAction::CancelPair);
             }
         }
         None => {
-            title(ui, "Accoppiamento");
+            title(ui, s.pairing);
             ui.add_space(12.0);
             if ui
                 .add_sized(
                     [ui.available_width(), 48.0],
-                    egui::Button::new(RichText::new("Accoppia un altro PC").size(18.0)),
+                    egui::Button::new(RichText::new(s.pair_new).size(18.0)),
                 )
                 .clicked()
             {
@@ -320,14 +338,14 @@ fn host_pairing(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
 
     ui.add_space(16.0);
     ui.separator();
-    ui.colored_label(theme::TEXT, RichText::new("PC accoppiati").strong());
+    ui.colored_label(theme::TEXT, RichText::new(s.paired_list).strong());
     if model.paired_clients.is_empty() {
-        muted(ui, "Nessun PC accoppiato.");
+        muted(ui, s.no_paired);
     }
     for client in model.paired_clients.clone() {
         ui.horizontal(|ui| {
             ui.colored_label(theme::TEXT, client.name.clone());
-            if ui.button("Rimuovi").clicked() {
+            if ui.button(s.remove).clicked() {
                 action = Some(SetupAction::RemoveClient(client.fingerprint));
             }
         });
@@ -335,50 +353,52 @@ fn host_pairing(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
 
     if let Some(msg) = model.message.clone() {
         ui.add_space(8.0);
-        muted(ui, &msg);
+        muted(ui, &i18n::localize_message(&msg, lang));
     }
     if model.busy {
         ui.spinner();
     }
     ui.add_space(12.0);
-    if ui.button("Chiudi").clicked() {
+    if ui.button(s.close).clicked() {
         action = Some(SetupAction::Back);
     }
     let _ = status_widget_color(&StatusSnapshot::HostLocal);
     action
 }
 
-fn host_manage(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
-    title(ui, "PC accoppiati");
+fn host_manage(ui: &mut Ui, model: &mut SetupModel, lang: Language) -> Option<SetupAction> {
+    let s = i18n::strings(lang);
+    title(ui, s.paired_list);
     ui.add_space(8.0);
     let mut action = None;
     if model.paired_clients.is_empty() {
-        muted(ui, "Nessun PC accoppiato.");
+        muted(ui, s.no_paired);
     }
     for client in model.paired_clients.clone() {
         ui.horizontal(|ui| {
             ui.colored_label(theme::TEXT, client.name);
-            if ui.button("Rimuovi").clicked() {
+            if ui.button(s.remove).clicked() {
                 action = Some(SetupAction::RemoveClient(client.fingerprint));
             }
         });
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        if ui.button("Accoppia un altro PC").clicked() {
+        if ui.button(s.pair_another).clicked() {
             action = Some(SetupAction::PairNew);
         }
-        if ui.button("Chiudi").clicked() {
+        if ui.button(s.close).clicked() {
             action = Some(SetupAction::Back);
         }
     });
     action
 }
 
-fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
-    title(ui, "Collega questo PC");
+fn client_pair(ui: &mut Ui, model: &mut SetupModel, lang: Language) -> Option<SetupAction> {
+    let s = i18n::strings(lang);
+    title(ui, s.connect_this);
     ui.add_space(8.0);
-    muted(ui, "Inserisci il codice a 6 cifre mostrato sull'altro PC.");
+    muted(ui, s.code_prompt);
     ui.add_space(12.0);
 
     ui.horizontal(|ui| {
@@ -405,7 +425,7 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
         if ui
             .add_sized(
                 [ui.available_width(), 44.0],
-                egui::Button::new(RichText::new("Accoppia").size(17.0)),
+                egui::Button::new(RichText::new(s.pair).size(17.0)),
             )
             .clicked()
         {
@@ -417,21 +437,21 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
     });
 
     ui.add_space(12.0);
-    ui.collapsing("Opzioni avanzate", |ui| {
+    ui.collapsing(s.advanced, |ui| {
         ui.horizontal(|ui| {
-            ui.colored_label(theme::MUTED, "Indirizzo host (ip:porta)");
+            ui.colored_label(theme::MUTED, s.host_addr);
             ui.text_edit_singleline(&mut model.advanced_addr);
         });
     });
 
     if model.hosts.len() > 1 {
         ui.add_space(8.0);
-        muted(ui, "Più host in attesa: scegli quale.");
+        muted(ui, s.multiple_hosts);
         for host in model.hosts.clone() {
             ui.horizontal(|ui| {
                 ui.colored_label(theme::TEXT, host.announce.name.clone());
                 ui.add_enabled_ui(is_valid_code(&model.code_input), |ui| {
-                    if ui.button("Collega").clicked() {
+                    if ui.button(s.connect).clicked() {
                         action = Some(SetupAction::PairClient {
                             code: model.code_input.clone(),
                             host_addr: Some(pairing_addr_for(&host)),
@@ -453,17 +473,13 @@ fn client_pair(ui: &mut Ui, model: &mut SetupModel) -> Option<SetupAction> {
             } else {
                 theme::TEXT
             },
-            msg,
+            i18n::localize_message(&msg, lang),
         );
     }
     ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
         // Al primo avvio non c'è una schermata a cui tornare: l'unica uscita
         // è terminare l'app. Se è già configurato, torna al quadratino.
-        let label = if model.configured {
-            "Indietro"
-        } else {
-            "Esci app"
-        };
+        let label = if model.configured { s.back } else { s.quit_app };
         if ui.button(label).clicked() {
             action = Some(if model.configured {
                 SetupAction::Back

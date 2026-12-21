@@ -9,7 +9,8 @@
 use egui::{Color32, Rect, Sense, StrokeKind, Vec2, ViewportCommand};
 
 use crate::backend::StatusSnapshot;
-use crate::ui::{status_tooltip, status_widget_color};
+use crate::config::Language;
+use crate::ui::{i18n, status_tooltip, status_widget_color};
 
 /// Azioni del quadratino.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub enum WidgetAction {
 const SIZE: [f32; 2] = [56.0, 56.0];
 
 /// Disegna il quadratino nel viewport principale e restituisce l'azione scelta.
-pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> {
+pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot, lang: Language) -> Option<WidgetAction> {
     let mut action = None;
     // eframe 0.35: il contesto arriva dall'Ui, i pannelli si mostrano dentro l'Ui.
     let ctx = ui.ctx().clone();
@@ -66,10 +67,11 @@ pub fn show(ui: &mut egui::Ui, status: &StatusSnapshot) -> Option<WidgetAction> 
             if response.secondary_clicked() {
                 action = Some(WidgetAction::Configure);
             }
-            response.on_hover_text(format!(
-                "{} — tasto destro: configura",
-                status_tooltip(status)
-            ));
+            response.on_hover_text(
+                i18n::strings(lang)
+                    .widget_tooltip
+                    .replace("{}", status_tooltip(status, lang)),
+            );
         });
 
     action
