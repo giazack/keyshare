@@ -93,11 +93,10 @@ fn settings(ui: &mut Ui, model: &SetupModel, lang: Language) -> Option<SetupActi
             ui.add_space(4.0);
             ui.colored_label(
                 theme::TEXT,
-                RichText::new(format!(
-                    "{}",
+                RichText::new(
                     s.connected_clients
-                        .replace("{}", &model.connected_clients.len().to_string())
-                ))
+                        .replace("{}", &model.connected_clients.len().to_string()),
+                )
                 .strong(),
             );
             if model.connected_clients.is_empty() {
@@ -124,11 +123,10 @@ fn settings(ui: &mut Ui, model: &SetupModel, lang: Language) -> Option<SetupActi
             ui.add_space(4.0);
             ui.colored_label(
                 theme::TEXT,
-                RichText::new(format!(
-                    "{}",
+                RichText::new(
                     s.paired_clients
-                        .replace("{}", &model.paired_clients.len().to_string())
-                ))
+                        .replace("{}", &model.paired_clients.len().to_string()),
+                )
                 .strong(),
             );
             if model.paired_clients.is_empty() {

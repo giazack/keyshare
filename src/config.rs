@@ -1759,4 +1759,14 @@ mod tests {
         assert_eq!(serde_json::to_string(&Language::It).unwrap(), r#""it""#);
         assert_eq!(Language::default(), Language::En);
     }
+
+    #[test]
+    fn compatibility_identifiers_unchanged() {
+        assert_eq!(
+            try_config_dir().unwrap().file_name().unwrap(),
+            "tastiera-wireless"
+        );
+        assert_eq!(crate::crypto::SPAKE_ID, b"tastiera-wireless-pair-v1");
+        assert_eq!(crate::crypto::CERT_NAME, "tastiera-wireless");
+    }
 }

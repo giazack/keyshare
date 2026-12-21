@@ -12,7 +12,7 @@ use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
 
 /// Nome del device virtuale mostrato nel sistema.
-const VIRTUAL_NAME: &str = "Tastiera Wireless Virtual";
+const VIRTUAL_NAME: &str = "KeyShare Virtual Keyboard";
 
 /// Destinatario degli eventi tastiera: implementato da `UinputKeyboard` (reale) e dai
 /// fake dei test. `Send` per poter vivere nel task del backend.
@@ -31,7 +31,7 @@ pub trait KeySink: Send {
 }
 
 /// Tastiera virtuale uinput: crea il device alla costruzione (richiede `/dev/uinput`
-/// e i permessi del gruppo `input`, vedi `packaging/60-tastiera-wireless.rules`).
+/// e i permessi del gruppo `input`, vedi `packaging/60-keyshare.rules`).
 pub struct UinputKeyboard {
     dev: VirtualDevice,
 }

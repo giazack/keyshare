@@ -10,7 +10,7 @@ fn main() -> eframe::Result<()> {
         .skip(1)
         .any(|a| a == "--version" || a == "-V")
     {
-        println!("tastiera-wireless {}", env!("CARGO_PKG_VERSION"));
+        println!("keyshare {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -32,7 +32,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Tastiera Wireless",
+        "KeyShare",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )

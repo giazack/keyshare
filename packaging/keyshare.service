@@ -1,11 +1,11 @@
 [Unit]
-Description=Tastiera Wireless — condivisione tastiera in rete locale
+Description=KeyShare — keyboard sharing over the local network
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/tastiera-wireless --autostart
+ExecStart=%h/.local/bin/keyshare --autostart
 Restart=on-failure
 RestartSec=3
 

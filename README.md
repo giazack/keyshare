@@ -1,110 +1,128 @@
-# Tastiera Wireless
+# KeyShare
 
-Condividi la tastiera fisica collegata a un PC con gli altri PC della stessa rete locale.
-Un piccolo quadratino sempre in primo piano serve a scegliere dove deve scrivere la tastiera:
-clicchi sul quadratino del PC ricevitore e da quel momento i tasti digitati sull'host
-appaiono su quel PC; clicchi di nuovo sull'host per tornare a scrivere in locale.
+[Italiano](README.it.md)
 
-> Attualmente supportato: **Linux** (desktop X11 o Wayland).
+Share the physical keyboard connected to one PC with other PCs on the same local network.
+A small always-on-top square lets you choose where the keyboard writes: click the square on
+the receiving PC and from that moment the keys typed on the host appear there; click the
+square on the host to type locally again.
 
-## Come funziona
+> Currently supported: **Linux** (X11 or Wayland desktop).
 
-- **Host** = il PC con la tastiera fisica ( Bluetooth o USB ) collegata. Legge gli eventi
-  con `evdev` e li invia in TLS 1.3 al client attivo.
-- **Client** = un PC ricevitore. Ricrea i tasti con un dispositivo virtuale `uinput`,
-  usando il proprio layout di tastiera locale.
-- I PC si **trovano da soli in rete** tramite discovery UDP. Non devi inserire indirizzi:
-  sull'host generi un **codice monouso di 6 cifre**, lo dici a chi vuoi collegare e lui lo
-  inserisce nel proprio client. Il codice scade dopo 120 secondi e vale per un solo PC.
-- Dopo l'accoppiamento i PC si riconnettono automaticamente senza inserire di nuovo il codice.
-- Solo un client alla volta può avere il focus della tastiera. Cambiando client, o
-  perdendo la connessione, i tasti premuti vengono rilasciati: non restano tasti "appesi".
+## How it works
 
-Il quadratino ha un menu con tasto destro: **Accoppia nuovo PC**, **PC accoppiati**,
-**Cambia tastiera**, **Esci**. È trascinabile e ricorda la posizione in cui lo lasci: al riavvio
-torna lì (`~/.config/tastiera-wireless/widget-position.json`). Se la posizione salvata non è più
-visibile, ricade in alto a destra. Su Wayland il "sempre in primo piano" non è garantito dal
-compositor e nemmeno il ripristino della posizione può essere rispettato: se il quadratino finisce
-dietro una finestra o nella posizione sbagliata, spostalo con il mouse.
+- **Host** = the PC with the physical keyboard (Bluetooth or USB). It reads events with
+  `evdev` and sends them over TLS 1.3 to the active client.
+- **Client** = a receiving PC. It recreates the keys with a virtual `uinput` device, using
+  its own local keyboard layout, so every client keeps its own layout.
+- PCs **find each other automatically** on the LAN via UDP discovery. On the host you
+  generate a **one-time 6-digit code**, tell it to the person pairing, and they enter it
+  in their client. The code expires after 120 seconds and works once.
+- After pairing, PCs reconnect automatically without entering the code again. If the
+  host's IP changes (DHCP), the client falls back to discovery.
+- Only one client at a time can have keyboard focus. When switching client or losing
+  the connection, pressed keys are released: no keys are left "stuck".
 
-## Installazione
+The square has a right-click menu: **Pair new PC**, **Paired PCs**, **Change keyboard**,
+**Exit**. It is draggable and remembers where you left it: on restart it returns to the
+same position (`~/.config/tastiera-wireless/widget-position.json`). If that position is
+no longer visible it falls back to the top-right corner. On Wayland the compositor does
+not guarantee "always on top" and may ignore the restored position: move the square with
+the mouse if needed.
+
+The interface is available in **English** and **Italian**. English is the default; open
+the square's right-click menu, then **Settings**, to choose the language. The choice is
+saved in `~/.config/tastiera-wireless/language.json` and survives a restart.
+
+## Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gianni/tastiera-wireless/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/giannizacchia/keyshare/main/install.sh | bash
 ```
 
-> Sostituisci `gianni/tastiera-wireless` con il nome reale del repository prima di pubblicare.
-> Puoi usare `TW_REPO=owner/repo` per installare da un fork: la fiducia è di chi lo ospita.
+The script installs the binary in `~/.local/bin`, the udev rule for `/dev/input` and
+`/dev/uinput`, and a **user systemd service** (`keyshare.service`) enabled on
+`graphical-session.target`: the app starts automatically with the graphical session.
+The rule uses `TAG+="uaccess"`, so access is granted only to users with an active local
+session (standard distro behaviour; removing the rule revokes it).
 
-Lo script installa il binario in `~/.local/bin`, la regola udev per l'accesso a
-`/dev/input` e `/dev/uinput`, e un **servizio systemd utente** (`tastiera-wireless.service`)
-abilitato su `graphical-session.target`: l'app parte da sola all'avvio della sessione
-grafica, senza doverla lanciare a mano. La regola `TAG+="uaccess"` dà accesso
-solo agli utenti con una sessione locale attiva (non a un UID fissato): è il comportamento
-standard delle distro e basta rimuovere la regola per revocarlo.
+The pairing data lives in `~/.config/tastiera-wireless`: after a reboot paired PCs are
+found and reconnected automatically, without entering the code again. The folder keeps
+the old name for compatibility with existing installations.
 
-L'accoppiamento è salvato in `~/.config/tastiera-wireless`: dopo un riavvio i PC
-accoppiati si ritrovano e si riconnettono da soli, senza reinserire il codice. Se
-l'indirizzo IP dell'host cambia (DHCP), il client ricade automaticamente sul discovery.
+Options: `./install.sh --dry-run` prints the actions without performing them;
+`./install.sh --uninstall` removes binary, rule and service; `--uninstall --purge` also
+removes `~/.config/tastiera-wireless`.
 
-Opzioni: `./install.sh --dry-run` mostra le azioni senza eseguirle;
-`./install.sh --uninstall` rimuove binario, regola e servizio;
-`--uninstall --purge` rimuove anche `~/.config/tastiera-wireless`.
+On Debian/Ubuntu you can also install the `.deb` published with a release:
 
-## Primo avvio
+```bash
+sudo apt install ./keyshare_0.1.0_amd64.deb
+systemctl --user daemon-reload
+systemctl --user enable --now keyshare.service
+```
 
-**Sull'host:** apri l'app → "Questo PC ha la tastiera" → scegli la tastiera dall'elenco →
-"Continua". Compare il codice a 6 cifre con il conto alla rovescia. Chiudi la finestra:
-resta il quadratino, di colore blu (tastiera locale).
+A `.deb` installs the binary in `/usr/bin`, the udev rule in `/usr/lib/udev/rules.d` and
+the user unit in `/usr/lib/systemd/user`. It does not enable the service for each user:
+run the `systemctl --user` commands above once. Log out and back in for the udev rule to
+take effect.
 
-**Su ogni client:** apri l'app → "Questo PC la riceve" → inserisci il codice ricevuto →
-"Accoppia". Il quadratino compare grigio (in attesa). Cliccandolo diventa verde e la
-tastiera dell'host inizia a scrivere qui. Sul quadratino dell'host puoi vedere lo stato
-"Attiva su: <PC>".
+Use `TW_REPO=owner/repo` to install from a fork: trust the repository that hosts the
+script.
 
-Se in rete ci sono più host in attesa con lo stesso codice, l'app li elenca e puoi scegliere
-quale collegare. In caso di broadcast bloccato, usa "Opzioni avanzate" e inserisci
-l'indirizzo IP dell'host.
+## First run
 
-## Sicurezza
+**On the host:** open the app → "This PC has the keyboard" → pick the keyboard from the
+list → "Continue". The 6-digit code with its countdown appears. Close the window: the
+square stays, coloured blue (local keyboard).
 
-- Accoppiamento con **SPAKE2** sul codice monouso: il codice non viaggia mai in chiaro.
-- Dopo il pairing, sessione in **TLS 1.3 mutuo** con certificati self-signed confrontati
-  per fingerprint SHA-256 completo (**pinning**, nessun fallback).
-- Il codice di pairing non viene mai scritto nei log; cartella di configurazione `0700`,
-  file delle chiavi `0600`.
-- Il discovery è solo un suggerimento: non autentica e non trasporta tasti. Un annuncio
-  falsificato non provoca connessioni né accoppiamenti.
+**On each client:** open the app → "This PC receives the keyboard" → enter the code →
+"Pair". The square appears grey (waiting). Clicking it turns it green and the host's
+keyboard starts typing there. The host's square shows "Active on: <PC>".
 
-## Build da sorgente
+If several hosts are waiting with the same code, the app lists them and you can choose
+which one to connect to. If broadcast is blocked, use "Advanced options" and enter the
+host's IP address.
+
+## Security
+
+- Pairing uses **SPAKE2** over the one-time code: the code never travels in cleartext.
+- After pairing, the session uses **mutual TLS 1.3** with self-signed certificates
+  compared by full SHA-256 fingerprint (**pinning**, no fallback).
+- The pairing code is never written to logs; config directory is `0700`, key files `0600`.
+- Discovery is only a hint: it does not authenticate or carry keystrokes. A forged
+  announcement cannot trigger a connection or a pairing.
+
+## Build from source
 
 ```bash
 cargo build --release
 cargo test
 ```
 
-Servono Rust edition 2024 e le librerie grafiche di sistema (`libGL`, `libEGL`,
-`libxkbcommon`). Per usare la tastiera serve l'accesso a `/dev/input/event*` e `/dev/uinput`
-(regola udev inclusa in `packaging/`).
+Requires Rust edition 2024 and system graphics libraries (`libGL`, `libEGL`,
+`libxkbcommon`). Using the keyboard requires access to `/dev/input/event*` and
+`/dev/uinput` (udev rule included in `packaging/`).
 
-## Risoluzione problemi
+## Troubleshooting
 
-- **La tastiera non compare nell'elenco:** controlla `ls /dev/input/by-id` e i permessi;
-  dopo aver installato la regola udev, rilogga o esegui `udevadm trigger`.
-- **Il client non trova l'host:** verifica che siano nella stessa rete e che il broadcast
-  UDP non sia bloccato; in alternativa usa "Opzioni avanzate" con l'IP dell'host.
-- **Il quadratino dice che scrive ma sul client non appare nulla:** `/dev/uinput` non è
-  accessibile all'utente. L'app resta in vita ma non inietta tasti (fallback `NullSink`):
-  installa la regola udev in `packaging/`, poi rilogga. Controlla con
+- **The keyboard does not appear in the list:** check `ls /dev/input/by-id` and
+  permissions; after installing the udev rule, log out/in or run `udevadm trigger`.
+- **The client cannot find the host:** make sure both are on the same network and UDP
+  broadcast is not blocked; otherwise use "Advanced options" with the host's IP.
+- **The square says it is typing but nothing appears on the client:** `/dev/uinput` is
+  not accessible to the user. The app stays alive but does not inject keys (`NullSink`
+  fallback): install the udev rule in `packaging/`, then log out/in. Check with
   `cargo test -- --ignored uinput_device_created`.
-- **Il codice non funziona:** è monouso e scade dopo 120 secondi; generane uno nuovo.
+- **The code does not work:** it is one-time and expires after 120 seconds; generate a
+  new one.
 
-## Disinstallazione
+## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gianni/tastiera-wireless/main/install.sh | bash -s -- --uninstall --purge
+curl -fsSL https://raw.githubusercontent.com/giannizacchia/keyshare/main/install.sh | bash -s -- --uninstall --purge
 ```
 
-## Licenza
+## License
 
-MIT — vedi `LICENSE`.
+MIT — see `LICENSE`.

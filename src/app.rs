@@ -388,7 +388,7 @@ impl eframe::App for App {
         let show_widget = widget_visible_for(&self.screen);
 
         if !show_widget {
-            let id = egui::ViewportId::from_hash_of("tastiera-wireless-setup");
+            let id = egui::ViewportId::from_hash_of("keyshare-setup");
             let this = &mut *self;
             let title = i18n::strings(this.language).settings_title.to_string();
             let builder = egui::ViewportBuilder::default()

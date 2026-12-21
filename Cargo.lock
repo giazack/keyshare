@@ -1890,6 +1890,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyshare"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "egui",
+ "evdev",
+ "hex",
+ "hmac",
+ "libc",
+ "postcard",
+ "rand",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spake2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3497,34 +3525,6 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
-
-[[package]]
-name = "tastiera-wireless"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "egui",
- "evdev",
- "hex",
- "hmac",
- "libc",
- "postcard",
- "rand",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2",
- "spake2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tracing",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "tempfile"

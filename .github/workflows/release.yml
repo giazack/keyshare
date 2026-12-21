@@ -33,11 +33,11 @@ jobs:
       - name: Build release
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Rinomina binario
-        run: cp target/${{ matrix.target }}/release/tastiera-wireless tastiera-wireless-${{ matrix.target }}
+        run: cp target/${{ matrix.target }}/release/keyshare keyshare-${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
-          name: tastiera-wireless-${{ matrix.target }}
-          path: tastiera-wireless-${{ matrix.target }}
+          name: keyshare-${{ matrix.target }}
+          path: keyshare-${{ matrix.target }}
 
   release:
     needs: build
@@ -51,11 +51,11 @@ jobs:
       - name: Crea tarball e checksum
         run: |
           set -euo pipefail
-          for f in artifacts/tastiera-wireless-*; do
+          for f in artifacts/keyshare-*; do
             name="$(basename "$f")"
-            install -m 755 "$f" "tastiera-wireless"
-            tar -czf "tastiera-wireless-${name#tastiera-wireless-}.tar.gz" tastiera-wireless
-            rm -f tastiera-wireless
+            install -m 755 "$f" "keyshare"
+            tar -czf "keyshare-${name#keyshare-}.tar.gz" keyshare
+            rm -f keyshare
           done
           sha256sum *.tar.gz > SHA256SUMS
       - name: Pubblica release

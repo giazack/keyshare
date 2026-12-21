@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=KeyShare
+Comment=Share your keyboard with other PCs on the local network
+Exec=keyshare --autostart
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

@@ -101,13 +101,13 @@ const SPAKE_SECRET_LEN: usize = 32;
 const MAC_LEN: usize = 32;
 /// Contesto SPAKE2 fisso: mai i nomi host/client (varierebbero per peer e renderebbero
 /// la chiave condivisa non deterministica tra le due parti). Domain separation.
-const SPAKE_ID: &[u8] = b"tastiera-wireless-pair-v1";
+pub(crate) const SPAKE_ID: &[u8] = b"tastiera-wireless-pair-v1";
 /// Etichette dei MAC: direzionali, impediscono riflessione/role-swap (TS3-03/SEC-04).
 const LABEL_CLIENT: &[u8] = b"tw-pair-client";
 const LABEL_HOST: &[u8] = b"tw-pair-host";
 /// Common name del certificato identità self-signed. Constante, mai derivata dai nomi
 /// peer (che possono essere vuoti/Unicode e far fallire la generazione; SEC-05).
-const CERT_NAME: &str = "tastiera-wireless";
+pub(crate) const CERT_NAME: &str = "tastiera-wireless";
 
 const IDENTITY_CERT: &str = "cert.der";
 const IDENTITY_KEY: &str = "key.der";
