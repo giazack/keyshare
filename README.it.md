@@ -58,7 +58,7 @@ Opzioni: `./install.sh --dry-run` mostra le azioni senza eseguirle;
 Su Debian/Ubuntu puoi anche installare il `.deb` pubblicato con una release:
 
 ```bash
-sudo apt install ./keyshare_0.1.1_amd64.deb
+sudo apt install ./keyshare_0.1.2_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now keyshare.service
 ```
