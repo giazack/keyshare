@@ -57,7 +57,7 @@ removes `~/.config/tastiera-wireless`.
 On Debian/Ubuntu you can also install the `.deb` published with a release:
 
 ```bash
-sudo apt install ./keyshare_0.1.0_amd64.deb
+sudo apt install ./keyshare_0.1.1_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now keyshare.service
 ```
@@ -125,4 +125,4 @@ curl -fsSL https://raw.githubusercontent.com/giazack/keyshare/main/install.sh | 
 
 ## License
 
-MIT — see `LICENSE`.
+Apache License 2.0 — see `LICENSE`.

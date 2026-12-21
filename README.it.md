@@ -58,7 +58,7 @@ Opzioni: `./install.sh --dry-run` mostra le azioni senza eseguirle;
 Su Debian/Ubuntu puoi anche installare il `.deb` pubblicato con una release:
 
 ```bash
-sudo apt install ./keyshare_0.1.0_amd64.deb
+sudo apt install ./keyshare_0.1.1_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now keyshare.service
 ```
@@ -126,4 +126,4 @@ curl -fsSL https://raw.githubusercontent.com/giazack/keyshare/main/install.sh | 
 
 ## Licenza
 
-MIT — vedi `LICENSE`.
+Apache License 2.0 — vedi `LICENSE`.
