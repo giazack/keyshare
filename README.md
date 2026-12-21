@@ -37,7 +37,7 @@ saved in `~/.config/tastiera-wireless/language.json` and survives a restart.
 ## Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/giannizacchia/keyshare/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/giazack/keyshare/main/install.sh | bash
 ```
 
 The script installs the binary in `~/.local/bin`, the udev rule for `/dev/input` and
@@ -120,7 +120,7 @@ Requires Rust edition 2024 and system graphics libraries (`libGL`, `libEGL`,
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/giannizacchia/keyshare/main/install.sh | bash -s -- --uninstall --purge
+curl -fsSL https://raw.githubusercontent.com/giazack/keyshare/main/install.sh | bash -s -- --uninstall --purge
 ```
 
 ## License

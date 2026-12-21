@@ -2,7 +2,7 @@
 # Installa KeyShare da una release GitHub (o la rimuove).
 set -euo pipefail
 
-REPO="${TW_REPO:-giannizacchia/keyshare}"
+REPO="${TW_REPO:-giazack/keyshare}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 RULE="/etc/udev/rules.d/60-keyshare.rules"
 SERVICE="$HOME/.config/systemd/user/keyshare.service"

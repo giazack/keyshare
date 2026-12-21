@@ -305,7 +305,7 @@ Expected: FAIL — visibilità o test mancante.
 - [ ] **Step 4: Implementare il rename nei file di packaging e nella release**
 
 - `packaging/`: `git mv` dei tre file; aggiornare `Name`, `Description`, `Exec`, `ExecStart` a `keyshare`.
-- `install.sh`: binario `keyshare`, regola `60-keyshare.rules`, servizio `keyshare.service`, tarball `keyshare-$TARGET.tar.gz`, REPO default `giannizacchia/keyshare`, messaggi e nome visualizzato `KeyShare`.
+- `install.sh`: binario `keyshare`, regola `60-keyshare.rules`, servizio `keyshare.service`, tarball `keyshare-$TARGET.tar.gz`, REPO default `giazack/keyshare`, messaggi e nome visualizzato `KeyShare`.
 - `.github/workflows/release.yml`: artifact e tarball `keyshare-…`, binario estratto `keyshare`.
 
 - [ ] **Step 5: Scrivere i due README**

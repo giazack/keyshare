@@ -38,7 +38,7 @@ il riavvio.
 ## Installazione
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/giannizacchia/keyshare/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/giazack/keyshare/main/install.sh | bash
 ```
 
 Lo script installa il binario in `~/.local/bin`, la regola udev per l'accesso a
@@ -121,7 +121,7 @@ Servono Rust edition 2024 e le librerie grafiche di sistema (`libGL`, `libEGL`,
 ## Disinstallazione
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/giannizacchia/keyshare/main/install.sh | bash -s -- --uninstall --purge
+curl -fsSL https://raw.githubusercontent.com/giazack/keyshare/main/install.sh | bash -s -- --uninstall --purge
 ```
 
 ## Licenza

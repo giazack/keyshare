@@ -48,6 +48,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          merge-multiple: true
       - name: Crea tarball e checksum
         run: |
           set -euo pipefail
