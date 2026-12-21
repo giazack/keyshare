@@ -249,21 +249,12 @@ fn validate_config(cfg: &Config) -> Result<(), anyhow::Error> {
 /// save successivo; ruolo/fingerprint di formato nuovo = `Err` fail-closed,
 /// il file non viene mai toccato.
 pub fn load_config_from(dir: &Path) -> Result<Config, anyhow::Error> {
-    use anyhow::{Context as _, bail};
+    use anyhow::Context as _;
 
-    validate_dir_for_io(dir)?;
     let file = dir.join("config.json");
 
-    // Apriamo la directory con O_NOFOLLOW e poi config.json in una seconda
-    // openat: niente TOCTOU sui componenti intermedi (dir viene verificato come
-    // fd, non via path) e nessun symlink/loop di symlink nel percorso.
-    let dir_fd = open_dirfd(dir)?;
-
-    // Seconda openat su un nome costante ASCII: O_NOFOLLOW e O_NONBLOCK in un'unica
-    // chiamata chiudono la finestra lstat→open (symlink o FIFO plantati tra
-    // verifica e lettura vengono rifiutati prima che si legga qualcosa).
-    let file_fd = match open_config_json(dir_fd, &file) {
-        Ok(fd) => fd,
+    let data = match read_json_from_dir(dir, "config.json", MAX_CONFIG_BYTES) {
+        Ok(data) => data,
         Err(e) => {
             // File non esiste: ritorna config default (prima esecuzione).
             if e.chain().any(|c| {
@@ -275,75 +266,6 @@ pub fn load_config_from(dir: &Path) -> Result<Config, anyhow::Error> {
             return Err(e);
         }
     };
-
-    // RAII: chiudiamo gli fd automaticamente anche su early-return/error.
-    struct FdGuard(i32);
-    impl Drop for FdGuard {
-        fn drop(&mut self) {
-            if self.0 >= 0 {
-                unsafe { close(self.0) }; // best-effort, non panica
-            }
-        }
-    }
-    let _dir_guard = FdGuard(dir_fd);
-    let _file_guard = FdGuard(file_fd);
-
-    // fstat: verifica che sia un file regular e controlla la dimensione.
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
-    let ret = unsafe { fstat(file_fd, stat.as_mut_ptr()) };
-    if ret < 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("fstat {}", file.display()));
-    }
-    let st = unsafe { *stat.assume_init_ref() };
-
-    // Solo file regolari: dir, symlink, FIFO (read bloccherebbe per sempre),
-    // socket e device sono tutti rifiutati esplicitamente.
-    if (st.st_mode & S_IFMT) != S_IFREG {
-        bail!("{} non è un file regolare", file.display());
-    }
-    // st_size negativo è impossibile su FS sani ma è difensivo: il cast a usize
-    // senza controllo causerebbe capacity overflow/abort.
-    if st.st_size < 0 || st.st_size > MAX_CONFIG_BYTES as i64 {
-        bail!(
-            "config.json troppo grande ({} byte, limite {}): {}",
-            st.st_size,
-            MAX_CONFIG_BYTES,
-            file.display()
-        );
-    }
-
-    // Read in loop con cap esplicito: il file potrebbe essere cresciuto tra fstat e read.
-    let mut data = Vec::with_capacity(st.st_size as usize);
-    loop {
-        let mut buf = [0u8; 64 * 1024];
-        let nread = unsafe {
-            libc::read(
-                file_fd,
-                buf.as_mut_ptr().cast::<std::ffi::c_void>(),
-                buf.len(),
-            )
-        };
-        if nread < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                continue; // EINTR è transiente, riprova.
-            }
-            return Err(err).with_context(|| format!("lettura {}", file.display()));
-        }
-        if nread == 0 {
-            break; // EOF.
-        }
-        data.extend_from_slice(&buf[..nread as usize]);
-        if data.len() > MAX_CONFIG_BYTES as usize {
-            bail!(
-                "config.json troppo grande durante la lettura ({} byte, limite {}): {}",
-                data.len(),
-                MAX_CONFIG_BYTES,
-                file.display()
-            );
-        }
-    }
 
     // Errore serde sanitizzato: niente Display (mostrerebbe i valori),
     // solo classe + riga/colonna.
@@ -411,12 +333,99 @@ fn open_dirfd(dir: &Path) -> Result<i32, anyhow::Error> {
     Ok(fd)
 }
 
-/// Apre config.json rispetto al fd della dir: O_NOFOLLOW rifiuta symlink,
-/// O_NONBLOCK impedisce blocchi su FIFO. Ritorna l'fd del file.
-fn open_config_json(dir_fd: i32, file: &Path) -> Result<i32, anyhow::Error> {
+/// Legge un file JSON dalla directory di configurazione con le stesse guardie
+/// di `load_config_from`: dir verificata come fd, `openat` con O_NOFOLLOW e
+/// O_NONBLOCK, `fstat` (solo file regolari), cap di dimensione e read in loop.
+fn read_json_from_dir(dir: &Path, name: &str, max_bytes: u64) -> Result<Vec<u8>, anyhow::Error> {
     use anyhow::{Context as _, bail};
 
-    let cstr = std::ffi::CString::new("config.json").expect("costante ASCII");
+    validate_dir_for_io(dir)?;
+    let file = dir.join(name);
+
+    let dir_fd = open_dirfd(dir)?;
+    let file_fd = open_json_file(dir_fd, name)?;
+
+    // RAII: chiudiamo gli fd automaticamente anche su early-return/error.
+    struct FdGuard(i32);
+    impl Drop for FdGuard {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                unsafe { close(self.0) }; // best-effort, non panica
+            }
+        }
+    }
+    let _dir_guard = FdGuard(dir_fd);
+    let _file_guard = FdGuard(file_fd);
+
+    // fstat: verifica che sia un file regular e controlla la dimensione.
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let ret = unsafe { fstat(file_fd, stat.as_mut_ptr()) };
+    if ret < 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("fstat {}", file.display()));
+    }
+    let st = unsafe { *stat.assume_init_ref() };
+
+    // Solo file regolari: dir, symlink, FIFO (read bloccherebbe per sempre),
+    // socket e device sono tutti rifiutati esplicitamente.
+    if (st.st_mode & S_IFMT) != S_IFREG {
+        bail!("{} non è un file regolare", file.display());
+    }
+    // st_size negativo è impossibile su FS sani ma è difensivo: il cast a usize
+    // senza controllo causerebbe capacity overflow/abort.
+    if st.st_size < 0 || st.st_size > max_bytes as i64 {
+        bail!(
+            "{} troppo grande ({} byte, limite {}): {}",
+            name,
+            st.st_size,
+            max_bytes,
+            file.display()
+        );
+    }
+
+    // Read in loop con cap esplicito: il file potrebbe essere cresciuto tra fstat e read.
+    let mut data = Vec::with_capacity(st.st_size as usize);
+    loop {
+        let mut buf = [0u8; 64 * 1024];
+        let nread = unsafe {
+            libc::read(
+                file_fd,
+                buf.as_mut_ptr().cast::<std::ffi::c_void>(),
+                buf.len(),
+            )
+        };
+        if nread < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue; // EINTR è transiente, riprova.
+            }
+            return Err(err).with_context(|| format!("lettura {}", file.display()));
+        }
+        if nread == 0 {
+            break; // EOF.
+        }
+        data.extend_from_slice(&buf[..nread as usize]);
+        if data.len() > max_bytes as usize {
+            bail!(
+                "{} troppo grande durante la lettura ({} byte, limite {}): {}",
+                name,
+                data.len(),
+                max_bytes,
+                file.display()
+            );
+        }
+    }
+
+    Ok(data)
+}
+
+/// Apre `name` rispetto al fd della dir: O_NOFOLLOW rifiuta symlink,
+/// O_NONBLOCK impedisce blocchi su FIFO. Ritorna l'fd del file.
+fn open_json_file(dir_fd: i32, name: &str) -> Result<i32, anyhow::Error> {
+    use anyhow::{Context as _, bail};
+
+    let cstr = std::ffi::CString::new(name)
+        .map_err(|_| anyhow::anyhow!("nome file JSON contiene NUL: {name}"))?;
     let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
 
     // Retry su EINTR (segnale consegnato durante l'apertura).
@@ -433,15 +442,15 @@ fn open_config_json(dir_fd: i32, file: &Path) -> Result<i32, anyhow::Error> {
             Some(libc::ENOENT) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
-                    "config.json non esiste",
+                    format!("{name} non esiste"),
                 ))
-                .with_context(|| format!("apertura {}", file.display()));
+                .with_context(|| format!("apertura {name}"));
             }
-            Some(libc::ELOOP) => bail!("config.json è un symlink: rifiutato"),
+            Some(libc::ELOOP) => bail!("{name} è un symlink: rifiutato"),
             Some(libc::ENOTDIR) | Some(libc::EISDIR) => {
-                bail!("{} non è un file regolare", file.display());
+                bail!("{name} non è un file regolare");
             }
-            _ => return Err(err).with_context(|| format!("apertura {}", file.display())),
+            _ => return Err(err).with_context(|| format!("apertura {name}")),
         }
     };
 
@@ -453,8 +462,6 @@ fn open_config_json(dir_fd: i32, file: &Path) -> Result<i32, anyhow::Error> {
 /// in cima config non valida (validazione prima di ogni I/O) e oversized.
 pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
     use anyhow::{Context as _, bail};
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     validate_dir_for_io(dir)?;
     validate_config(cfg)?; // niente config che load poi rifiuterebbe
@@ -469,6 +476,19 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
             MAX_CONFIG_BYTES
         );
     }
+
+    write_private_file(dir, "config.json", &data)
+}
+
+/// Scrive `data` in `dir/name` in modo atomico: dir 0700 creata già così, tmp
+/// 0600 nella stessa dir e `renameat` sul nome finale. Usata sia da config.json
+/// sia da widget-position.json; il nome del tmp include `name` per non collidere.
+fn write_private_file(dir: &Path, name: &str, data: &[u8]) -> Result<(), anyhow::Error> {
+    use anyhow::Context as _;
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    validate_dir_for_io(dir)?;
 
     // La dir: se manca la creiamo già 0700 (no finestra 0755 dopo chmod); se
     // esiste dev'essere una directory reale non-symlink e viene stringata a 0700.
@@ -517,7 +537,7 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
     }
 
     // Nome tmp univoco (pid + contatore) nella STESSA directory del target: il
-    // rename è atomico anche tra filesystem che montano /home. Se config.json
+    // rename è atomico anche tra filesystem che montano /home. Se il target
     // preesiste come symlink, il renameat lo sostituisce senza seguirlo.
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -525,7 +545,7 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
     let mut last_err: Option<std::io::Error> = None;
     for _ in 0..MAX_TMP_ATTEMPTS {
         let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let cand = dir.join(format!(".config.json.tmp.{}.{}", std::process::id(), seq));
+        let cand = dir.join(format!(".{name}.tmp.{}.{}", std::process::id(), seq));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true) // niente clobber; su symlink plantato già AlreadyExists, NON lo tocchiamo
@@ -553,7 +573,7 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
     let result = (|| -> anyhow::Result<()> {
         f.set_permissions(std::fs::Permissions::from_mode(0o600))
             .with_context(|| format!("chmod 0600 {}", tmp.display()))?;
-        f.write_all(&data).context("scrittura tmp")?;
+        f.write_all(data).context("scrittura tmp")?;
         f.sync_all().context("sync tmp")?;
         drop(f);
 
@@ -561,7 +581,8 @@ pub fn save_config_to(dir: &Path, cfg: &Config) -> Result<(), anyhow::Error> {
         // rename, e il componente finale viene sostituito senza seguirlo.
         let tmp_cstr = std::ffi::CString::new(tmp.as_os_str().as_bytes())
             .map_err(|_| anyhow::anyhow!("tmp contiene NUL: {}", tmp.display()))?;
-        let target_cstr = std::ffi::CString::new("config.json").expect("costante ASCII");
+        let target_cstr = std::ffi::CString::new(name)
+            .map_err(|_| anyhow::anyhow!("nome file JSON contiene NUL: {name}"))?;
         let ret = unsafe { renameat(dir_fd, tmp_cstr.as_ptr(), dir_fd, target_cstr.as_ptr()) };
         if ret < 0 {
             return Err(std::io::Error::last_os_error())
@@ -593,6 +614,88 @@ pub fn load_config() -> Result<Config, anyhow::Error> {
 pub fn save_config(cfg: &Config) -> Result<(), anyhow::Error> {
     let dir = try_config_dir().ok_or_else(|| anyhow::anyhow!(ENV_DIR_ERR))?;
     save_config_to(&dir, cfg)
+}
+
+/// Posizione del quadratino in pixel fisici rispetto al desktop virtuale.
+/// File dedicato, letto/scritto solo dalla UI: `config.json` resta del backend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WidgetPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+const MAX_WIDGET_POS: i32 = 100_000;
+const MAX_WIDGET_POSITION_BYTES: u64 = 4096;
+const WIDGET_POSITION_FILE: &str = "widget-position.json";
+
+impl WidgetPosition {
+    /// Coordinate entro ±100_000: scarta valori assurdi (e non usa `abs()`,
+    /// che overflowa su `i32::MIN`).
+    pub fn is_valid(&self) -> bool {
+        self.x >= -MAX_WIDGET_POS
+            && self.x <= MAX_WIDGET_POS
+            && self.y >= -MAX_WIDGET_POS
+            && self.y <= MAX_WIDGET_POS
+    }
+}
+
+/// Legge la posizione del quadratino: file assente o ambiente non determinabile →
+/// `None`; JSON corrotto, symlink o coordinate fuori intervallo → `warn!` e `None`
+/// (al prossimo salvataggio il file viene riscritto).
+pub fn load_widget_position_from(dir: &Path) -> Option<WidgetPosition> {
+    if !dir.is_dir() {
+        return None; // primo avvio: cartella ancora da creare
+    }
+
+    let data = match read_json_from_dir(dir, WIDGET_POSITION_FILE, MAX_WIDGET_POSITION_BYTES) {
+        Ok(data) => data,
+        Err(e) => {
+            if e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }) {
+                return None;
+            }
+            tracing::warn!(%e, "posizione del quadratino non leggibile");
+            return None;
+        }
+    };
+
+    match serde_json::from_slice::<WidgetPosition>(&data) {
+        Ok(pos) if pos.is_valid() => Some(pos),
+        Ok(_) => {
+            tracing::warn!("posizione del quadratino fuori intervallo: ignorata");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(classe = ?e.classify(), "JSON della posizione del quadratino non valido");
+            None
+        }
+    }
+}
+
+/// Salva la posizione del quadratino in modo atomico. Rifiuta coordinate
+/// invalide prima di ogni I/O.
+pub fn save_widget_position_to(dir: &Path, pos: WidgetPosition) -> Result<(), anyhow::Error> {
+    use anyhow::Context as _;
+
+    if !pos.is_valid() {
+        anyhow::bail!("posizione del quadratino fuori intervallo");
+    }
+    let data = serde_json::to_vec(&pos).context("serializzazione posizione quadratino")?;
+    write_private_file(dir, WIDGET_POSITION_FILE, &data)
+}
+
+/// Posizione dalla directory di configurazione reale, se determinabile.
+pub fn load_widget_position() -> Option<WidgetPosition> {
+    try_config_dir().and_then(|dir| load_widget_position_from(&dir))
+}
+
+/// Scrive la posizione nella directory di configurazione reale.
+pub fn save_widget_position(pos: WidgetPosition) -> Result<(), anyhow::Error> {
+    let dir = try_config_dir().ok_or_else(|| anyhow::anyhow!(ENV_DIR_ERR))?;
+    save_widget_position_to(&dir, pos)
 }
 
 #[cfg(test)]
@@ -1441,5 +1544,98 @@ mod tests {
         // Il load non deve panicaere; ritorna Err (file non esiste) o Ok se il file c'è.
         // Qui verifichiamo solo che la conversione path→CString non fallisca.
         let _ = load_config_from(p); // non panica, è tutto qui il test
+    }
+
+    #[test]
+    fn widget_position_roundtrip_in_tempdir() {
+        let d = tempfile::tempdir().unwrap();
+        let pos = WidgetPosition { x: 1234, y: -567 };
+        save_widget_position_to(d.path(), pos).unwrap();
+        assert_eq!(load_widget_position_from(d.path()), Some(pos));
+    }
+
+    #[test]
+    fn widget_position_missing_file_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(load_widget_position_from(d.path()), None);
+    }
+
+    #[test]
+    fn widget_position_invalid_json_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("widget-position.json"), b"{not json").unwrap();
+        assert_eq!(load_widget_position_from(d.path()), None);
+    }
+
+    #[test]
+    fn widget_position_out_of_range_rejected_on_save_and_load() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = WidgetPosition { x: 100_001, y: 0 };
+        assert!(save_widget_position_to(d.path(), bad).is_err());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0); // niente tmp
+        std::fs::write(
+            d.path().join("widget-position.json"),
+            serde_json::to_vec(&bad).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(load_widget_position_from(d.path()), None);
+    }
+
+    #[test]
+    fn widget_position_boundary_valid() {
+        let d = tempfile::tempdir().unwrap();
+        let pos = WidgetPosition {
+            x: -100_000,
+            y: 100_000,
+        };
+        assert!(pos.is_valid());
+        save_widget_position_to(d.path(), pos).unwrap();
+        assert_eq!(load_widget_position_from(d.path()), Some(pos));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widget_position_saved_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        save_widget_position_to(d.path(), WidgetPosition { x: 10, y: 20 }).unwrap();
+        assert_eq!(
+            std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let f = d.path().join("widget-position.json");
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let names: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![std::ffi::OsString::from("widget-position.json")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widget_position_symlink_is_none() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("widget-position.json");
+        std::fs::write(&target, br#"{"x":1,"y":2}"#).unwrap();
+        symlink(&target, d.path().join("widget-position.json")).unwrap();
+        assert_eq!(load_widget_position_from(d.path()), None);
+        assert!(target.is_file()); // nessuna scrittura fuori dalla dir
+    }
+
+    #[test]
+    fn widget_position_save_error_is_err_not_panic() {
+        let d = tempfile::tempdir().unwrap();
+        let blocked = d.path().join("bloccata"); // file normale usato come directory
+        std::fs::write(&blocked, b"x").unwrap();
+        assert!(save_widget_position_to(&blocked, WidgetPosition { x: 1, y: 2 }).is_err());
     }
 }
