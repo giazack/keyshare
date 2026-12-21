@@ -698,6 +698,68 @@ pub fn save_widget_position(pos: WidgetPosition) -> Result<(), anyhow::Error> {
     save_widget_position_to(&dir, pos)
 }
 
+/// Lingua dell'interfaccia. Default inglese; il valore viene scelto
+/// dall'utente nelle Impostazioni e salvato in un file dedicato della UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    It,
+}
+
+const LANGUAGE_FILE: &str = "language.json";
+const MAX_LANGUAGE_BYTES: u64 = 4096;
+
+/// Legge la lingua: file assente → `En` senza log; JSON corrotto o errore
+/// I/O (incluso symlink) → `warn!` e `En`.
+pub fn load_language_from(dir: &Path) -> Language {
+    if !dir.is_dir() {
+        return Language::En;
+    }
+
+    let data = match read_json_from_dir(dir, LANGUAGE_FILE, MAX_LANGUAGE_BYTES) {
+        Ok(data) => data,
+        Err(e) => {
+            if e.chain().any(|c| {
+                c.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }) {
+                return Language::En;
+            }
+            tracing::warn!(%e, "lingua dell'interfaccia non leggibile");
+            return Language::En;
+        }
+    };
+
+    match serde_json::from_slice::<Language>(&data) {
+        Ok(lang) => lang,
+        Err(e) => {
+            tracing::warn!(classe = ?e.classify(), "JSON della lingua non valido");
+            Language::En
+        }
+    }
+}
+
+/// Salva la lingua in modo atomico con permessi privati.
+pub fn save_language_to(dir: &Path, lang: Language) -> Result<(), anyhow::Error> {
+    use anyhow::Context as _;
+
+    let data = serde_json::to_vec(&lang).context("serializzazione lingua")?;
+    write_private_file(dir, LANGUAGE_FILE, &data)
+}
+
+/// Lingua dalla directory di configurazione reale, se determinabile.
+pub fn load_language() -> Language {
+    try_config_dir().map_or(Language::En, |dir| load_language_from(&dir))
+}
+
+/// Scrive la lingua nella directory di configurazione reale.
+pub fn save_language(lang: Language) -> Result<(), anyhow::Error> {
+    let dir = try_config_dir().ok_or_else(|| anyhow::anyhow!(ENV_DIR_ERR))?;
+    save_language_to(&dir, lang)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1637,5 +1699,64 @@ mod tests {
         let blocked = d.path().join("bloccata"); // file normale usato come directory
         std::fs::write(&blocked, b"x").unwrap();
         assert!(save_widget_position_to(&blocked, WidgetPosition { x: 1, y: 2 }).is_err());
+    }
+
+    #[test]
+    fn language_roundtrip_in_tempdir() {
+        let d = tempfile::tempdir().unwrap();
+        save_language_to(d.path(), Language::It).unwrap();
+        assert_eq!(load_language_from(d.path()), Language::It);
+    }
+
+    #[test]
+    fn language_missing_file_is_en() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(load_language_from(d.path()), Language::En);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn language_invalid_json_is_en() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("language.json"), b"{not json").unwrap();
+        assert_eq!(load_language_from(d.path()), Language::En);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn language_symlink_is_en() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("language.json");
+        std::fs::write(&target, br#""it""#).unwrap();
+        symlink(&target, d.path().join("language.json")).unwrap();
+        assert_eq!(load_language_from(d.path()), Language::En);
+        assert!(target.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn language_saved_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        save_language_to(d.path(), Language::It).unwrap();
+        assert_eq!(
+            std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let f = d.path().join("language.json");
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_to_string(&f).unwrap().trim(), r#""it""#);
+    }
+
+    #[test]
+    fn language_serialization_is_lowercase() {
+        assert_eq!(serde_json::to_string(&Language::En).unwrap(), r#""en""#);
+        assert_eq!(serde_json::to_string(&Language::It).unwrap(), r#""it""#);
+        assert_eq!(Language::default(), Language::En);
     }
 }
