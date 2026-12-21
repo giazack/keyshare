@@ -6,8 +6,15 @@ REPO="${TW_REPO:-giannizacchia/keyshare}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 RULE="/etc/udev/rules.d/60-keyshare.rules"
 SERVICE="$HOME/.config/systemd/user/keyshare.service"
-OLD_AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/keyshare.desktop"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tastiera-wireless"
+
+# Artifact della vecchia installazione ("Tastiera Wireless"): vanno rimossi
+# quando si passa a KeyShare, altrimenti restano due servizi che condividono
+# la stessa configurazione e gli stessi device di input.
+LEGACY_BIN="$BIN_DIR/tastiera-wireless"
+LEGACY_RULE="/etc/udev/rules.d/60-tastiera-wireless.rules"
+LEGACY_SERVICE="$HOME/.config/systemd/user/tastiera-wireless.service"
+LEGACY_AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/tastiera-wireless.desktop"
 
 DRY_RUN=false
 UNINSTALL=false
@@ -57,7 +64,27 @@ act() {
     fi
 }
 
+# Come `act`, ma tollera il comando già assente (servizio/rule non installati).
+act_soft() {
+    if $DRY_RUN; then
+        printf '+'; printf ' %q' "$@"; printf '\n'
+    else
+        "$@" || true
+    fi
+}
+
 note() { printf '%s\n' "$*"; }
+
+# Rimuove gli artifact della versione precedente, disabilitando prima il
+# servizio vecchio per evitare due istanze in simultanea.
+remove_legacy() {
+    act_soft systemctl --user disable --now tastiera-wireless.service
+    act rm -f "$LEGACY_BIN"
+    act_soft sudo rm -f "$LEGACY_RULE"
+    act rm -f "$LEGACY_SERVICE"
+    act rm -f "$LEGACY_AUTOSTART"
+    act_soft systemctl --user daemon-reload
+}
 
 case "$(uname -m)" in
     x86_64) TARGET="x86_64-unknown-linux-gnu" ;;
@@ -89,7 +116,7 @@ if $UNINSTALL; then
     act sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
     act systemctl --user disable --now keyshare.service
     act rm -f "$SERVICE"
-    act rm -f "$OLD_AUTOSTART"
+    remove_legacy
     act systemctl --user daemon-reload
     if $PURGE; then
         act rm -rf "$CONFIG_DIR"
@@ -104,6 +131,7 @@ note "Installazione di KeyShare per $TARGET da github.com/$REPO"
 note "  binario:   $BIN_DIR/keyshare"
 note "	regola:    $RULE"
 note "  servizio:  $SERVICE (avvio automatico alla sessione grafica)"
+remove_legacy
 
 if $DRY_RUN; then
     note "Scarica https://github.com/$REPO/releases/latest/download/$TARBALL"
@@ -153,8 +181,7 @@ RestartSec=3
 WantedBy=graphical-session.target
 EOF
 act install -m 644 "$TMP/keyshare.service" "$SERVICE"
-# Evita due istanze: chiunque abbia una versione precedente con il file autostart.
-act rm -f "$OLD_AUTOSTART"
+# I vecchi artifact sono già stati rimossi da `remove_legacy` all'inizio.
 act systemctl --user daemon-reload
 act systemctl --user enable --now keyshare.service
 
