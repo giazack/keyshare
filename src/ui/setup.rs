@@ -100,7 +100,7 @@ fn settings(ui: &mut Ui, model: &SetupModel, lang: Language) -> Option<SetupActi
     title(ui, s.settings);
 
     // Footer sempre visibile: il contenuto scorre nello spazio rimanente.
-    let content_height = (ui.available_height() - 46.0).max(160.0);
+    let content_height = (ui.available_height() - 56.0).max(160.0);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .max_height(content_height)
@@ -286,6 +286,7 @@ fn settings(ui: &mut Ui, model: &SetupModel, lang: Language) -> Option<SetupActi
             }
         });
     });
+    ui.add_space(10.0);
 
     action
 }
