@@ -10,14 +10,44 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::backend::{Backend, BackendEvent, StatusSnapshot, UiCommand};
-use crate::config::{Config, Role, load_config};
+use crate::config::{
+    Config, Role, WidgetPosition, load_config, load_widget_position, save_widget_position,
+};
 use crate::devices::list_keyboards;
 use crate::ui::widget::WidgetAction;
 use crate::ui::{Screen, SetupAction, SetupModel, setup, theme, widget};
+use tracing::warn;
+
+/// Debounce del salvataggio: durante il drag non scriviamo a ogni frame.
+const POSITION_SAVE_DEBOUNCE_MS: u64 = 500;
 
 /// Il quadratino è visibile solo quando non c'è una schermata di setup aperta.
 fn widget_visible_for(screen: &Screen) -> bool {
     matches!(screen, Screen::Widget)
+}
+
+/// Rettangolo di un monitor in pixel fisici: usato per decidere se una
+/// posizione salvata è ancora visibile dopo un cambio di monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+impl MonitorRect {
+    /// Bordo sinistro/inferiore inclusivo, destro/superiore esclusivo.
+    fn contains(&self, pos: (i32, i32)) -> bool {
+        let right = self.x.saturating_add(self.width);
+        let bottom = self.y.saturating_add(self.height);
+        pos.0 >= self.x && pos.0 < right && pos.1 >= self.y && pos.1 < bottom
+    }
+}
+
+/// Vero se la posizione cade dentro almeno uno dei monitor correnti.
+fn is_position_visible(pos: (i32, i32), monitors: &[MonitorRect]) -> bool {
+    monitors.iter().any(|m| m.contains(pos))
 }
 
 /// Stato iniziale derivato dalla config salvata (Uguale a `backend::status_from_config`).
@@ -41,6 +71,12 @@ pub struct App {
     role: Option<Role>,
     /// Posizione iniziale già impostata (una sola volta, per non bloccare il drag).
     positioned: bool,
+    /// Posizione letta all'avvio, usata al primo frame.
+    saved_position: Option<WidgetPosition>,
+    /// Ultima posizione scritta su disco.
+    last_saved: Option<WidgetPosition>,
+    /// Cambio in attesa di debounce: (posizione, istante dell'ultimo cambio).
+    pending_position: Option<(WidgetPosition, Instant)>,
 }
 
 impl App {
@@ -51,6 +87,7 @@ impl App {
         let backend = Backend::spawn(move || ctx.request_repaint());
 
         let config = load_config().unwrap_or_default();
+        let saved_position = load_widget_position();
         let role = config.role;
         let screen = match &role {
             None => Screen::RoleChoice,
@@ -80,6 +117,9 @@ impl App {
             code_deadline: None,
             role,
             positioned: false,
+            saved_position,
+            last_saved: saved_position,
+            pending_position: None,
         }
     }
 
@@ -234,21 +274,94 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.positioned {
+        let Some(window) = frame.winit_window() else {
+            return;
+        };
+
+        if !self.positioned {
+            // Monitor correnti in pixel fisici, con il loro scale factor.
+            let monitors: Vec<(MonitorRect, f64)> = window
+                .available_monitors()
+                .map(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    (
+                        MonitorRect {
+                            x: p.x,
+                            y: p.y,
+                            width: s.width as i32,
+                            height: s.height as i32,
+                        },
+                        m.scale_factor(),
+                    )
+                })
+                .collect();
+            let rects: Vec<MonitorRect> = monitors.iter().map(|(r, _)| *r).collect();
+
+            // Ripristina la posizione salvata solo se è ancora visibile: un
+            // monitor staccato non deve lasciare il quadratino fuori schermo.
+            let restored = self
+                .saved_position
+                .filter(|p| p.is_valid())
+                .filter(|p| is_position_visible((p.x, p.y), &rects))
+                .and_then(|pos| {
+                    monitors
+                        .iter()
+                        .find(|(r, _)| r.contains((pos.x, pos.y)))
+                        .map(|(_, scale)| {
+                            egui::pos2(pos.x as f32 / *scale as f32, pos.y as f32 / *scale as f32)
+                        })
+                });
+
+            if let Some(pos) = restored {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            } else {
+                // Fallback storico: alto a destra del monitor corrente.
+                let pos = window.current_monitor().map(|monitor| {
+                    let size = monitor.size();
+                    let scale = monitor.scale_factor();
+                    let width = 64.0_f64 / scale;
+                    egui::pos2((size.width as f64 / scale - width - 8.0) as f32, 8.0)
+                });
+                if let Some(pos) = pos {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+            }
+            self.positioned = true;
+        }
+
+        // Sorveglianza posizione: salva dopo che il movimento si è fermato, non
+        // a ogni frame del drag. Su Wayland `outer_position()` può fallire: in
+        // quel caso non salvare nulla.
+        let Ok(phys) = window.outer_position() else {
+            return;
+        };
+        let cur = WidgetPosition {
+            x: phys.x,
+            y: phys.y,
+        };
+        if !cur.is_valid() {
             return;
         }
-        // Piazza il quadratino in alto a destra del monitor, una sola volta.
-        let pos = frame.winit_window().and_then(|window| {
-            window.current_monitor().map(|monitor| {
-                let size = monitor.size();
-                let scale = monitor.scale_factor();
-                let width = 64.0_f64 / scale;
-                egui::pos2((size.width as f64 / scale - width - 8.0) as f32, 8.0)
-            })
-        });
-        if let Some(pos) = pos {
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-            self.positioned = true;
+        if Some(cur) == self.last_saved {
+            self.pending_position = None;
+            return;
+        }
+        match self.pending_position {
+            None => self.pending_position = Some((cur, Instant::now())),
+            Some((pending, _)) if pending != cur => {
+                self.pending_position = Some((cur, Instant::now()));
+            }
+            Some((_, since))
+                if since.elapsed() >= Duration::from_millis(POSITION_SAVE_DEBOUNCE_MS) =>
+            {
+                if let Err(e) = save_widget_position(cur) {
+                    warn!(%e, "posizione del quadratino non salvata");
+                }
+                self.last_saved = Some(cur);
+                self.pending_position = None;
+            }
+            Some(_) => {}
         }
     }
 
@@ -293,5 +406,51 @@ mod tests {
         assert!(!widget_visible_for(&Screen::RoleChoice));
         assert!(!widget_visible_for(&Screen::ClientPair));
         assert!(widget_visible_for(&Screen::Widget));
+    }
+
+    #[test]
+    fn saved_position_visible_inside_a_monitor() {
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(is_position_visible((1500, 900), &monitors));
+        assert!(is_position_visible((0, 0), &monitors));
+    }
+
+    #[test]
+    fn saved_position_visible_on_second_monitor() {
+        let monitors = [
+            MonitorRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            MonitorRect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 800,
+            },
+        ];
+        assert!(is_position_visible((2000, 100), &monitors));
+        assert!(is_position_visible((1920, 100), &monitors)); // bordo inclusivo
+    }
+
+    #[test]
+    fn saved_position_outside_all_monitors_is_not_visible() {
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!is_position_visible((2100, 100), &monitors));
+        assert!(!is_position_visible((100, -50), &monitors));
+        assert!(!is_position_visible((1920, 100), &monitors)); // bordo esclusivo in alto a destra
+        assert!(!is_position_visible((100, 100), &[]));
     }
 }

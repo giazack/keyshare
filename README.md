@@ -21,8 +21,11 @@ appaiono su quel PC; clicchi di nuovo sull'host per tornare a scrivere in locale
   perdendo la connessione, i tasti premuti vengono rilasciati: non restano tasti "appesi".
 
 Il quadratino ha un menu con tasto destro: **Accoppia nuovo PC**, **PC accoppiati**,
-**Cambia tastiera**, **Esci**. È trascinabile. Su Wayland il "sempre in primo piano" non è
-garantito dal compositor: se il quadratino finisce dietro una finestra, spostalo con il mouse.
+**Cambia tastiera**, **Esci**. È trascinabile e ricorda la posizione in cui lo lasci: al riavvio
+torna lì (`~/.config/tastiera-wireless/widget-position.json`). Se la posizione salvata non è più
+visibile, ricade in alto a destra. Su Wayland il "sempre in primo piano" non è garantito dal
+compositor e nemmeno il ripristino della posizione può essere rispettato: se il quadratino finisce
+dietro una finestra o nella posizione sbagliata, spostalo con il mouse.
 
 ## Installazione
 
